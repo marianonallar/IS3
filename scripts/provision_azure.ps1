@@ -31,6 +31,8 @@ param(
   [SecureString]$PgAdminPassword,
   [string]$SubscriptionId,
   [string]$Region = "chilecentral",
+  # Regiones alternativas para PostgreSQL si $Region no tiene capacidad (todas permitidas por Azure for Students)
+  [string[]]$PgFallbackRegions = @("canadacentral", "northcentralus", "southafricanorth"),
   [string]$Suffix = "nallar"
 )
 
@@ -38,9 +40,25 @@ $ErrorActionPreference = 'Stop'
 
 function Invoke-Az {
   # Ejecuta az y corta el script si falla (los comandos nativos no respetan ErrorActionPreference)
-  Write-Host "--> az $($args -join ' ')" -ForegroundColor DarkCyan
-  $out = & az @args
-  if ($LASTEXITCODE -ne 0) { throw "Falló: az $($args -join ' ')" }
+  # --only-show-errors: los WARNING de az salen por stderr y PowerShell 5.1 los trataría como error
+  # El log oculta secretos (passwords, DATABASE_URL, JWT_SECRET)
+  $shown = ($args -join ' ') -replace '((PASSWORD|DATABASE_URL|JWT_SECRET)=)\S+', '$1***' -replace '(--admin-password )\S+', '$1***'
+  Write-Host "--> az $shown" -ForegroundColor DarkCyan
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  $out = & az @args --only-show-errors
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = $prev
+  if ($code -ne 0) { throw "Falló: az $shown" }
+  return $out
+}
+
+function Get-AzValue {
+  # Consulta az sin cortar el script si falla (p. ej. "el recurso no existe"); devuelve $null en ese caso
+  $prev = $ErrorActionPreference; $ErrorActionPreference = 'Continue'
+  $out = & az @args --only-show-errors 2>$null
+  $code = $LASTEXITCODE
+  $ErrorActionPreference = $prev
+  if ($code -ne 0) { return $null }
   return $out
 }
 
@@ -71,8 +89,7 @@ if ($PgAdminPassword) {
 
 # ---- 0) Cuenta y providers ----
 Write-Host "[0/6] Verificando sesión de Azure..." -ForegroundColor Yellow
-& az account show 1>$null 2>$null
-if ($LASTEXITCODE -ne 0) { Invoke-Az login --output none | Out-Null }
+if (-not (Get-AzValue account show --query id -o tsv)) { Invoke-Az login --output none | Out-Null }
 if ($SubscriptionId) { Invoke-Az account set --subscription $SubscriptionId | Out-Null }
 Invoke-Az account show --query "{suscripcion:name, estado:state}" -o table
 
@@ -86,7 +103,10 @@ Invoke-Az group create --name $rg --location $Region --tags @tags -o none
 
 # ---- 2) Azure Container Registry ----
 Write-Host "[2/6] ACR $acr" -ForegroundColor Yellow
-Invoke-Az acr create --resource-group $rg --name $acr --sku Basic --location $Region --admin-enabled true --tags @tags -o none
+$acrExists = Get-AzValue acr show --name $acr --resource-group $rg --query name -o tsv
+if (-not $acrExists) {
+  Invoke-Az acr create --resource-group $rg --name $acr --sku Basic --location $Region --admin-enabled true --tags @tags -o none
+}
 $acrServer = Invoke-Az acr show --name $acr --query loginServer -o tsv
 $acrUser   = Invoke-Az acr credential show --name $acr --query username -o tsv
 $acrPass   = Invoke-Az acr credential show --name $acr --query "passwords[0].value" -o tsv
@@ -99,7 +119,7 @@ Invoke-Az appservice plan create --name $plan --resource-group $rg --is-linux --
 Write-Host "[4/6] Web Apps QA/PROD" -ForegroundColor Yellow
 $placeholder = "mcr.microsoft.com/appsvc/staticsite:latest"   # se reemplaza en el primer deploy del pipeline
 foreach ($app in @($backQa, $backProd, $frontQa, $frontProd)) {
-  $exists = & az webapp show --name $app --resource-group $rg --query name -o tsv 2>$null
+  $exists = Get-AzValue webapp show --name $app --resource-group $rg --query name -o tsv
   if (-not $exists) {
     Invoke-Az webapp create --resource-group $rg --plan $plan --name $app --container-image-name $placeholder --tags @tags -o none
   }
@@ -112,19 +132,36 @@ foreach ($app in @($backQa, $backProd, $frontQa, $frontProd)) {
 
 # ---- 5) PostgreSQL Flexible (un servidor, una base por entorno) ----
 Write-Host "[5/6] PostgreSQL $pgServer (Burstable B1ms) con bases app_qa y app_prod" -ForegroundColor Yellow
-$pgExists = & az postgres flexible-server show --name $pgServer --resource-group $rg --query name -o tsv 2>$null
+# Si ya hay un servidor creado en el RG (en cualquier región), se reutiliza
+$pgExists = Get-AzValue postgres flexible-server list --resource-group $rg --query "[0].name" -o tsv
+if ($pgExists) { $pgServer = $pgExists }
 if (-not $pgExists) {
-  # --public-access 0.0.0.0 = permitir sólo servicios de Azure (las Web Apps)
-  Invoke-Az postgres flexible-server create --name $pgServer --resource-group $rg --location $Region `
-    --admin-user $pgAdmin --admin-password $pgPassPlain `
-    --tier Burstable --sku-name Standard_B1ms --storage-size 32 --version 16 `
-    --public-access 0.0.0.0 --tags @tags --yes -o none
+  # Si la región no tiene capacidad para B1ms (RegionalAllocationFailed), se prueba la siguiente
+  # región permitida por Azure for Students. Las Web Apps quedan en $Region.
+  # Nombre distinto por región: un intento fallido deja el nombre reservado en esa región.
+  $created = $false
+  foreach ($pgRegion in (@($Region) + $PgFallbackRegions | Select-Object -Unique)) {
+    $pgServer = if ($pgRegion -eq $Region) { "pg-is3-$Suffix" } else { "pg-is3-$Suffix-$pgRegion" }
+    try {
+      # --public-access 0.0.0.0 = permitir sólo servicios de Azure (las Web Apps)
+      Invoke-Az postgres flexible-server create --name $pgServer --resource-group $rg --location $pgRegion `
+        --admin-user $pgAdmin --admin-password $pgPassPlain `
+        --tier Burstable --sku-name Standard_B1ms --storage-size 32 --version 16 `
+        --public-access 0.0.0.0 --tags @tags --yes -o none
+      Write-Host "PostgreSQL creado en $pgRegion" -ForegroundColor Green
+      $created = $true
+      break
+    } catch {
+      Write-Warning "No se pudo crear PostgreSQL en $pgRegion; probando la siguiente región..."
+    }
+  }
+  if (-not $created) { throw "No se pudo crear PostgreSQL en ninguna región permitida" }
 } else {
   # El servidor ya existe: se reaplica la contraseña para que coincida con DATABASE_URL
   Invoke-Az postgres flexible-server update --name $pgServer --resource-group $rg --admin-password $pgPassPlain -o none
 }
 foreach ($db in 'app_qa', 'app_prod') {
-  Invoke-Az postgres flexible-server db create --resource-group $rg --server-name $pgServer --database-name $db -o none
+  Invoke-Az postgres flexible-server db create --resource-group $rg --server-name $pgServer --name $db -o none
 }
 $pgHost = "$pgServer.postgres.database.azure.com"
 $pgPassUrl = [uri]::EscapeDataString($pgPassPlain)
