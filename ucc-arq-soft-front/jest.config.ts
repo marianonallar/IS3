@@ -54,12 +54,13 @@ const config: Config = {
   ],
   coverageThreshold: {
     global: {
-      // Thresholds ajustados para que coincidan o estén por debajo
-      // de la cobertura actual observada en CI, evitando fallos
-      // de pipeline sólo por cobertura global.
-      statements: 55,
-      lines: 55,
-      functions: 55,
+      // Quality gate TP07: mínimo 70% de cobertura (statements/lines/functions).
+      // Si no se alcanza, jest termina con error y el pipeline se corta.
+      // branches queda en 55%: muchas ramas son de manejo de errores de red/UI
+      // difíciles de cubrir en unit tests (se cubren con Cypress).
+      statements: 70,
+      lines: 70,
+      functions: 70,
       branches: 55
     }
   },

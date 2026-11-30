@@ -1,107 +1,159 @@
+<#
+.SYNOPSIS
+  Crea (o actualiza) toda la infraestructura Azure del proyecto IS3 para QA y PROD.
+
+.DESCRIPTION
+  Los nombres coinciden con las variables de azure-pipelines.yaml:
+    - Resource Group   rg-is3-<sufijo>
+    - ACR              acris3<sufijo>            (Basic, usuario admin habilitado)
+    - App Service Plan asp-is3-<sufijo>          (Linux B1, compartido por QA y PROD)
+    - Web Apps         is3-back-qa-<sufijo>, is3-back-prod-<sufijo>,
+                       is3-front-qa-<sufijo>, is3-front-prod-<sufijo>
+    - PostgreSQL       pg-is3-<sufijo> (Flexible, Burstable B1ms) con dos bases: app_qa y app_prod
+
+  Región por defecto: chilecentral (Azure for Students sólo permite chilecentral,
+  southafricanorth, northcentralus, canadacentral y newzealandnorth).
+
+  Secretos: DATABASE_URL y JWT_SECRET se cargan como App Settings de cada Web App
+  (distintos para QA y PROD). No se guardan en el repo ni en el pipeline.
+  El script es idempotente: se puede volver a correr para reaplicar la configuración.
+
+  Contraseña de PostgreSQL: si no se pasa -PgAdminPassword, el script genera una aleatoria
+  en cada corrida y la aplica al servidor; sólo queda guardada dentro de DATABASE_URL
+  (App Settings). Nadie necesita conocerla.
+
+.EXAMPLE
+  ./scripts/provision_azure.ps1
+.EXAMPLE
+  ./scripts/provision_azure.ps1 -PgAdminPassword (Read-Host -AsSecureString "Password Postgres")
+#>
 param(
+  [SecureString]$PgAdminPassword,
   [string]$SubscriptionId,
-  [string]$Region = "brazilsouth",
-  [string]$Owner = "<TU_USUARIO>",
-
-  # Resource Groups
-  [string]$RgQa = "rg-is3-qa",
-  [string]$RgProd = "rg-is3-prod",
-  [string]$RgShared = "rg-is3-shared",
-
-  # ACR
-  [string]$AcrName = "is3acr",
-
-  # App Service Plan + Web Apps
-  [string]$AppServicePlan = "asp-is3-shared",
-  [string]$BackendQaApp = "is3-backend-qa",
-  [string]$FrontendQaApp = "is3-frontend-qa",
-  [string]$BackendProdApp = "is3-backend-prod",
-  [string]$FrontendProdApp = "is3-frontend-prod",
-
-  # PostgreSQL Flexible
-  [string]$PgQaName = "is3pgqa",
-  [string]$PgProdName = "is3pgprod",
-  [Parameter(Mandatory=$true)][string]$PgQaPassword,
-  [Parameter(Mandatory=$true)][string]$PgProdPassword
+  [string]$Region = "chilecentral",
+  [string]$Suffix = "nallar"
 )
 
 $ErrorActionPreference = 'Stop'
 
-function Exec($cmd) {
-  Write-Host "--> $cmd" -ForegroundColor Cyan
-  Invoke-Expression $cmd
+function Invoke-Az {
+  # Ejecuta az y corta el script si falla (los comandos nativos no respetan ErrorActionPreference)
+  Write-Host "--> az $($args -join ' ')" -ForegroundColor DarkCyan
+  $out = & az @args
+  if ($LASTEXITCODE -ne 0) { throw "Falló: az $($args -join ' ')" }
+  return $out
 }
 
-Write-Host "Login a Azure si es necesario..." -ForegroundColor Yellow
-try { az account show 1>$null 2>$null } catch { az login | Out-Null }
-if ($SubscriptionId) { Exec "az account set --subscription `$SubscriptionId" }
-
-# 1) Resource Groups
-Write-Host "[1/6] Creando Resource Groups..." -ForegroundColor Yellow
-Exec "az group create --name `$RgQa --location `$Region --tags project=IS3 env=qa owner=`$Owner purpose=tp05"
-Exec "az group create --name `$RgProd --location `$Region --tags project=IS3 env=prod owner=`$Owner purpose=tp05"
-Exec "az group create --name `$RgShared --location `$Region --tags project=IS3 env=shared owner=`$Owner purpose=tp05"
-
-# 2) ACR
-Write-Host "[2/6] Creando ACR `$AcrName..." -ForegroundColor Yellow
-Exec "az acr create --resource-group `$RgShared --name `$AcrName --sku Basic --location `$Region --tags project=IS3 env=shared owner=`$Owner purpose=tp05"
-Exec "az acr update --name `$AcrName --admin-enabled true"
-$acrLoginServer = (az acr show --name $AcrName --query "loginServer" -o tsv)
-$acrUser = (az acr credential show --name $AcrName --query "username" -o tsv)
-$acrPass = (az acr credential show --name $AcrName --query "passwords[0].value" -o tsv)
-
-# 3) App Service Plan
-Write-Host "[3/6] Creando App Service Plan Linux (B1)..." -ForegroundColor Yellow
-Exec "az appservice plan create --name `$AppServicePlan --resource-group `$RgShared --sku B1 --is-linux --location `$Region --tags project=IS3 env=shared owner=`$Owner purpose=tp05"
-
-# 4) Web Apps (contenedores)
-Write-Host "[4/6] Creando Web Apps (QA/Prod)..." -ForegroundColor Yellow
-Exec "az webapp create --resource-group `$RgQa   --plan `$AppServicePlan --name `$BackendQaApp   --deployment-container-image-name `$acrLoginServer/is3-backend:placeholder"
-Exec "az webapp create --resource-group `$RgProd --plan `$AppServicePlan --name `$BackendProdApp --deployment-container-image-name `$acrLoginServer/is3-backend:placeholder"
-Exec "az webapp create --resource-group `$RgQa   --plan `$AppServicePlan --name `$FrontendQaApp   --deployment-container-image-name `$acrLoginServer/is3-frontend:placeholder"
-Exec "az webapp create --resource-group `$RgProd --plan `$AppServicePlan --name `$FrontendProdApp --deployment-container-image-name `$acrLoginServer/is3-frontend:placeholder"
-
-# Vincular ACR credenciales (método rápido)
-Write-Host "[4.1] Configurando credenciales de ACR en Web Apps..." -ForegroundColor Yellow
-foreach ($pair in @(
-  @{ rg=$RgQa;   app=$BackendQaApp },
-  @{ rg=$RgProd; app=$BackendProdApp },
-  @{ rg=$RgQa;   app=$FrontendQaApp },
-  @{ rg=$RgProd; app=$FrontendProdApp }
-)) {
-  Exec "az webapp config appsettings set --resource-group `$($pair.rg) --name `$($pair.app) --settings DOCKER_REGISTRY_SERVER_URL=https://`$acrLoginServer DOCKER_REGISTRY_SERVER_USERNAME=`$acrUser DOCKER_REGISTRY_SERVER_PASSWORD=`"$acrPass`""
+function New-RandomSecret([int]$Length = 48) {
+  $bytes = New-Object byte[] $Length
+  [System.Security.Cryptography.RandomNumberGenerator]::Create().GetBytes($bytes)
+  return [Convert]::ToBase64String($bytes)
 }
 
-# 5) PostgreSQL Flexible Servers (QA/Prod)
-Write-Host "[5/6] Creando PostgreSQL Flexible (QA/Prod)..." -ForegroundColor Yellow
-Exec "az postgres flexible-server create --name `$PgQaName --resource-group `$RgQa --location `$Region --admin-user app --admin-password `"$PgQaPassword`" --tier Burstable --sku-name Standard_B1ms --storage-size 32 --version 15 --database-name app --tags project=IS3 env=qa owner=`$Owner purpose=tp05"
-Exec "az postgres flexible-server create --name `$PgProdName --resource-group `$RgProd --location `$Region --admin-user app --admin-password `"$PgProdPassword`" --tier Burstable --sku-name Standard_B1ms --storage-size 32 --version 15 --database-name app --tags project=IS3 env=prod owner=`$Owner purpose=tp05"
+# ---- Nombres (deben coincidir con azure-pipelines.yaml) ----
+$rg          = "rg-is3-$Suffix"
+$acr         = "acris3$Suffix"
+$plan        = "asp-is3-$Suffix"
+$backQa      = "is3-back-qa-$Suffix"
+$backProd    = "is3-back-prod-$Suffix"
+$frontQa     = "is3-front-qa-$Suffix"
+$frontProd   = "is3-front-prod-$Suffix"
+$pgServer    = "pg-is3-$Suffix"
+$pgAdmin     = "is3admin"
+$tags        = @("project=IS3", "owner=$Suffix")
 
-# Firewall: permitir IP actual (para pruebas iniciales)
-Write-Host "[5.1] Agregando regla de firewall con tu IP pública..." -ForegroundColor Yellow
-$myIp = (Invoke-RestMethod -Uri 'https://ifconfig.me/ip')
-Exec "az postgres flexible-server firewall-rule create --name `$PgQaName --resource-group `$RgQa --rule-name myip --start-ip-address `$myIp --end-ip-address `$myIp"
-Exec "az postgres flexible-server firewall-rule create --name `$PgProdName --resource-group `$RgProd --rule-name myip --start-ip-address `$myIp --end-ip-address `$myIp"
+if ($PgAdminPassword) {
+  $pgPassPlain = [System.Net.NetworkCredential]::new('', $PgAdminPassword).Password
+} else {
+  # Cumple la política de Azure (mayúscula, minúscula, número y símbolo); sin caracteres problemáticos en URLs
+  $pgPassPlain = "Is3-" + ((New-RandomSecret 24) -replace '[+/=]', 'x')
+}
 
-$pgQaHost = "$PgQaName.postgres.database.azure.com"
-$pgProdHost = "$PgProdName.postgres.database.azure.com"
-$dbQaUrl   = "postgres://app:$PgQaPassword@$pgQaHost:5432/app?sslmode=require"
-$dbProdUrl = "postgres://app:$PgProdPassword@$pgProdHost:5432/app?sslmode=require"
+# ---- 0) Cuenta y providers ----
+Write-Host "[0/6] Verificando sesión de Azure..." -ForegroundColor Yellow
+& az account show 1>$null 2>$null
+if ($LASTEXITCODE -ne 0) { Invoke-Az login --output none | Out-Null }
+if ($SubscriptionId) { Invoke-Az account set --subscription $SubscriptionId | Out-Null }
+Invoke-Az account show --query "{suscripcion:name, estado:state}" -o table
 
-# 6) App Settings mínimos por entorno
-Write-Host "[6/6] Configurando App Settings (QA/Prod)..." -ForegroundColor Yellow
+foreach ($ns in 'Microsoft.Web', 'Microsoft.ContainerRegistry', 'Microsoft.DBforPostgreSQL') {
+  Invoke-Az provider register --namespace $ns --wait | Out-Null
+}
 
-# Backend QA/Prod
-Exec "az webapp config appsettings set --resource-group `$RgQa   --name `$BackendQaApp   --settings PORT=8000 ENV=qa DATABASE_URL=`"$dbQaUrl`""
-Exec "az webapp config appsettings set --resource-group `$RgProd --name `$BackendProdApp --settings PORT=8000 ENV=production DATABASE_URL=`"$dbProdUrl`""
+# ---- 1) Resource Group ----
+Write-Host "[1/6] Resource Group $rg ($Region)" -ForegroundColor Yellow
+Invoke-Az group create --name $rg --location $Region --tags @tags -o none
 
-# Frontend QA/Prod (apunta a los backends publicados de App Service)
-$backendQaUrl   = "https://$BackendQaApp.azurewebsites.net"
-$backendProdUrl = "https://$BackendProdApp.azurewebsites.net"
-Exec "az webapp config appsettings set --resource-group `$RgQa   --name `$FrontendQaApp   --settings NODE_ENV=production RUNTIME_PUBLIC_API_URL=`"$backendQaUrl`" INTERNAL_API=`"$backendQaUrl`" NEXT_PUBLIC_API_URL=`"$backendQaUrl`""
-Exec "az webapp config appsettings set --resource-group `$RgProd --name `$FrontendProdApp --settings NODE_ENV=production RUNTIME_PUBLIC_API_URL=`"$backendProdUrl`" INTERNAL_API=`"$backendProdUrl`" NEXT_PUBLIC_API_URL=`"$backendProdUrl`""
+# ---- 2) Azure Container Registry ----
+Write-Host "[2/6] ACR $acr" -ForegroundColor Yellow
+Invoke-Az acr create --resource-group $rg --name $acr --sku Basic --location $Region --admin-enabled true --tags @tags -o none
+$acrServer = Invoke-Az acr show --name $acr --query loginServer -o tsv
+$acrUser   = Invoke-Az acr credential show --name $acr --query username -o tsv
+$acrPass   = Invoke-Az acr credential show --name $acr --query "passwords[0].value" -o tsv
 
-Write-Host "\nProvisioning completado. Revisa Azure Portal para validar recursos y costos." -ForegroundColor Green
-Write-Host "ACR: $acrLoginServer" -ForegroundColor Green
-Write-Host "Backend QA URL:  $backendQaUrl" -ForegroundColor Green
-Write-Host "Backend Prod URL: $backendProdUrl" -ForegroundColor Green
+# ---- 3) App Service Plan ----
+Write-Host "[3/6] App Service Plan $plan (Linux B1)" -ForegroundColor Yellow
+Invoke-Az appservice plan create --name $plan --resource-group $rg --is-linux --sku B1 --location $Region --tags @tags -o none
+
+# ---- 4) Web Apps (contenedores) ----
+Write-Host "[4/6] Web Apps QA/PROD" -ForegroundColor Yellow
+$placeholder = "mcr.microsoft.com/appsvc/staticsite:latest"   # se reemplaza en el primer deploy del pipeline
+foreach ($app in @($backQa, $backProd, $frontQa, $frontProd)) {
+  $exists = & az webapp show --name $app --resource-group $rg --query name -o tsv 2>$null
+  if (-not $exists) {
+    Invoke-Az webapp create --resource-group $rg --plan $plan --name $app --container-image-name $placeholder --tags @tags -o none
+  }
+  Invoke-Az webapp config set --resource-group $rg --name $app --always-on true -o none
+  Invoke-Az webapp config appsettings set --resource-group $rg --name $app -o none --settings `
+    "DOCKER_REGISTRY_SERVER_URL=https://$acrServer" `
+    "DOCKER_REGISTRY_SERVER_USERNAME=$acrUser" `
+    "DOCKER_REGISTRY_SERVER_PASSWORD=$acrPass"
+}
+
+# ---- 5) PostgreSQL Flexible (un servidor, una base por entorno) ----
+Write-Host "[5/6] PostgreSQL $pgServer (Burstable B1ms) con bases app_qa y app_prod" -ForegroundColor Yellow
+$pgExists = & az postgres flexible-server show --name $pgServer --resource-group $rg --query name -o tsv 2>$null
+if (-not $pgExists) {
+  # --public-access 0.0.0.0 = permitir sólo servicios de Azure (las Web Apps)
+  Invoke-Az postgres flexible-server create --name $pgServer --resource-group $rg --location $Region `
+    --admin-user $pgAdmin --admin-password $pgPassPlain `
+    --tier Burstable --sku-name Standard_B1ms --storage-size 32 --version 16 `
+    --public-access 0.0.0.0 --tags @tags --yes -o none
+} else {
+  # El servidor ya existe: se reaplica la contraseña para que coincida con DATABASE_URL
+  Invoke-Az postgres flexible-server update --name $pgServer --resource-group $rg --admin-password $pgPassPlain -o none
+}
+foreach ($db in 'app_qa', 'app_prod') {
+  Invoke-Az postgres flexible-server db create --resource-group $rg --server-name $pgServer --database-name $db -o none
+}
+$pgHost = "$pgServer.postgres.database.azure.com"
+$pgPassUrl = [uri]::EscapeDataString($pgPassPlain)
+$dbUrlQa   = "postgres://${pgAdmin}:$pgPassUrl@${pgHost}:5432/app_qa?sslmode=require"
+$dbUrlProd = "postgres://${pgAdmin}:$pgPassUrl@${pgHost}:5432/app_prod?sslmode=require"
+
+# ---- 6) App Settings por entorno ----
+Write-Host "[6/6] App Settings QA/PROD" -ForegroundColor Yellow
+$backQaUrl   = "https://$backQa.azurewebsites.net"
+$backProdUrl = "https://$backProd.azurewebsites.net"
+
+Invoke-Az webapp config appsettings set --resource-group $rg --name $backQa -o none --settings `
+  "PORT=8000" "WEBSITES_PORT=8000" "ENV=qa" "DATABASE_URL=$dbUrlQa" "JWT_SECRET=$(New-RandomSecret)"
+Invoke-Az webapp config appsettings set --resource-group $rg --name $backProd -o none --settings `
+  "PORT=8000" "WEBSITES_PORT=8000" "ENV=production" "DATABASE_URL=$dbUrlProd" "JWT_SECRET=$(New-RandomSecret)"
+
+Invoke-Az webapp config appsettings set --resource-group $rg --name $frontQa -o none --settings `
+  "PORT=3000" "WEBSITES_PORT=3000" "RUNTIME_PUBLIC_API_URL=$backQaUrl" "NEXT_PUBLIC_API_URL=$backQaUrl" "INTERNAL_API=$backQaUrl"
+Invoke-Az webapp config appsettings set --resource-group $rg --name $frontProd -o none --settings `
+  "PORT=3000" "WEBSITES_PORT=3000" "RUNTIME_PUBLIC_API_URL=$backProdUrl" "NEXT_PUBLIC_API_URL=$backProdUrl" "INTERNAL_API=$backProdUrl"
+
+Write-Host ""
+Write-Host "Infraestructura lista en $Region." -ForegroundColor Green
+Write-Host "  ACR:            $acrServer (usuario: $acrUser)"
+Write-Host "  Backend QA:     $backQaUrl/health"
+Write-Host "  Backend PROD:   $backProdUrl/health"
+Write-Host "  Frontend QA:    https://$frontQa.azurewebsites.net"
+Write-Host "  Frontend PROD:  https://$frontProd.azurewebsites.net"
+Write-Host ""
+Write-Host "Para el secreto ACR_PASSWORD del pipeline:" -ForegroundColor Yellow
+Write-Host "  az acr credential show --name $acr --query 'passwords[0].value' -o tsv"
+Write-Host "Para ahorrar crédito cuando no se use: ./scripts/teardown_azure.ps1" -ForegroundColor Yellow

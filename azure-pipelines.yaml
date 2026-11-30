@@ -1,6 +1,7 @@
 # Azure DevOps Pipeline CI – IS3
 # Frontend: Next.js 14.2.3  | Backend: Go 1.22.6
-# Pool: Self-hosted (TP4_IS3) — SIN Cache@2
+# Pool: Self-hosted (IS3-local, agente Windows en la PC del alumno) — SIN Cache@2
+# Org Azure DevOps: dev.azure.com/marianonallar/IS3 | Repo: github.com/marianonallar/IS3
 
 trigger:
   branches:
@@ -21,7 +22,7 @@ pr:
       - '*.md'
 
 variables:
-  agentPool: 'TP4_IS3'
+  agentPool: 'IS3-local'
   nodeVersion: '20.18.0'      # actualizado para compatibilidad con dependencias de Jest/msw
   goVersion: '1.22.6'         # cumple con go 1.22 de tu go.mod
   frontendPath: 'ucc-arq-soft-front'
@@ -31,32 +32,39 @@ variables:
   patchVersion: $[counter(variables['Build.SourceBranchName'], 0)]
   buildVersion: '$(majorVersion).$(minorVersion).$(patchVersion)'
 
-  # === TP05/TP08: ACR + Deploy backend (Go) a Web Apps Linux (Containers) ===
-  # Conexiones y ACR
-  azureSubscription: 'azure-tp05-connection'          # Service connection Azure RM (ya creada)
-  dockerRegistryServiceConnection: 'acr-connection'   # Service connection a tu ACR
-  acrLoginServer: 'acrpalacionallar.azurecr.io'       # Login server real de tu ACR
+  # === TP05/TP08: ACR + Deploy a Web Apps Linux (Containers) ===
+  # Los nombres coinciden con scripts/provision_azure.ps1 (región chilecentral,
+  # una de las permitidas por la política de Azure for Students).
+  resourceGroup: 'rg-is3-nallar'
+  azureSubscription: 'azure-is3'                      # Service connection Azure Resource Manager
+  dockerRegistryServiceConnection: 'acr-is3'          # Service connection Docker Registry → ACR
+  acrLoginServer: 'acris3nallar.azurecr.io'
 
-  # Imagen backend y tag inmutable (build once → deploy many)
+  # Imágenes y tag inmutable (build once → deploy many)
   backendImageName: 'is3-backend'
+  frontendImageName: 'is3-frontend'
   imageTag: '$(Build.BuildId)'
 
   # Web Apps Linux (containers)
-  backendAppQA:   'backend-tp05-qa-palacio-nallar'
-  backendAppProd: 'backend-tp05-prod-palacio-nallar'
-  backendUrlQA:   'https://backend-tp05-qa-palacio-nallar.azurewebsites.net'
-  backendUrlProd: 'https://backend-tp05-prod-palacio-nallar.azurewebsites.net'
+  backendAppQA:    'is3-back-qa-nallar'
+  backendAppProd:  'is3-back-prod-nallar'
+  frontendAppQA:   'is3-front-qa-nallar'
+  frontendAppProd: 'is3-front-prod-nallar'
+  backendUrlQA:    'https://is3-back-qa-nallar.azurewebsites.net'
+  backendUrlProd:  'https://is3-back-prod-nallar.azurewebsites.net'
+  frontendUrlQA:   'https://is3-front-qa-nallar.azurewebsites.net'
+  frontendUrlProd: 'https://is3-front-prod-nallar.azurewebsites.net'
 
-  # FRONTEND: imagen y Web Apps
-  frontendImageName: 'is3-frontend'
-  frontendAppQA: 'front-tp05-qa-palacio-nallar'
-  frontendAppProd: 'front-tp05-prod-palacio-nallar'
-  frontendUrlQA: ''
-  frontendUrlProd: ''
+  # Credenciales ACR (usuario admin = nombre del ACR; password desde variable secreta)
+  acrUser: 'acris3nallar'
+  acrPassword: '$(ACR_PASSWORD)'    # ACR_PASSWORD = secreto en el pipeline de Azure DevOps
+  # DATABASE_URL y JWT_SECRET no pasan por el pipeline: son App Settings de cada Web App.
 
-  # Credenciales ACR (usuario fijo + password desde variable secreta)
-  acrUser: 'acrPalacioNallar'
-  acrPassword: '$(ACR_PASSWORD)'    # ACR_PASSWORD = secreto en Azure DevOps
+  # SonarCloud: poner sonarEnabled=true cuando exista el proyecto y la service connection
+  sonarEnabled: 'false'
+  sonarServiceConnection: 'sonarcloud'
+  sonarOrganization: 'marianonallar'
+  sonarProjectKey: 'marianonallar_IS3'
 
 stages:
 - stage: CI
@@ -80,15 +88,18 @@ stages:
     # ==============================
     - task: SonarCloudPrepare@1
       displayName: 'Prepare analysis on SonarCloud'
+      condition: and(succeeded(), eq(variables['sonarEnabled'], 'true'))
       inputs:
-        SonarCloud: 'Ingenieria de Software'
-        organization: 'c4735560839385068'
+        SonarCloud: '$(sonarServiceConnection)'
+        organization: '$(sonarOrganization)'
         scannerMode: 'CLI'
         configMode: 'manual'
-        cliProjectKey: 'c4735560839385068_Ingenieria-de-Software-3'
-        cliProjectName: 'Ingenieria de Software 3'
+        cliProjectKey: '$(sonarProjectKey)'
+        cliProjectName: 'IS3'
         extraProperties: |
           sonar.projectBaseDir=$(System.DefaultWorkingDirectory)
+          sonar.javascript.lcov.reportPaths=$(frontendPath)/coverage/lcov.info
+          sonar.exclusions=**/node_modules/**,**/*.test.ts,**/*.test.tsx,**/__tests__/**,**/cypress/**
 
     - task: NodeTool@0
       displayName: 'Use Node.js $(nodeVersion)'
@@ -246,10 +257,12 @@ stages:
     # ==============================
     - task: SonarCloudAnalyze@1
       displayName: 'Run SonarCloud Code Analysis'
+      condition: and(succeeded(), eq(variables['sonarEnabled'], 'true'))
 
     # Opcional: Quality Gate (PR decoration / status en build)
     - task: SonarCloudPublish@1
       displayName: 'Publish SonarCloud Quality Gate Result'
+      condition: and(succeeded(), eq(variables['sonarEnabled'], 'true'))
       inputs:
         pollingTimeoutSec: '300'
 
@@ -358,6 +371,15 @@ stages:
             }
           } else {
             Write-Warning "[Backend Tests] Coverage script not found at $scriptPath. Skipping coverage generation."
+          }
+
+          # 2b) Quality gate de cobertura (TP07): falla el build si la cobertura total < 70%
+          $minCoverage = 70
+          $totalLine = (go tool cover -func coverage.out | Select-String '^total:').Line
+          $coverage = [double](($totalLine -split '\s+')[-1].TrimEnd('%'))
+          Write-Host "[Backend Tests] Cobertura total: $coverage% (mínimo $minCoverage%)"
+          if ($coverage -lt $minCoverage) {
+            throw "[Backend Tests] Cobertura $coverage% menor al mínimo de $minCoverage%"
           }
 
           # 3) (Opcional) Generar JUnit + Cobertura si las herramientas están disponibles
@@ -599,7 +621,7 @@ stages:
                 inlineScript: |
                   az webapp config container set `
                     --name $(backendAppQA) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --container-image-name $(acrLoginServer)/$(backendImageName):$(imageTag) `
                     --container-registry-url https://$(acrLoginServer) `
                     --container-registry-user $(acrUser) `
@@ -607,12 +629,13 @@ stages:
 
                   az webapp config appsettings set `
                     --name $(backendAppQA) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --settings `
                       "PORT=8000" `
                       "WEBSITES_PORT=8000" `
-                      "ENV=qa" `
-                      "DATABASE_URL=$(DATABASE_URL_QA)"
+                      "ENV=qa"
+                  # DATABASE_URL y JWT_SECRET viven como App Settings de la Web App
+                  # (cargados por scripts/provision_azure.ps1); el pipeline no los pisa.
 
             - task: PowerShell@2
               displayName: 'Health Check QA (/health)'
@@ -666,7 +689,7 @@ stages:
                 inlineScript: |
                   az webapp config container set `
                     --name $(frontendAppQA) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --container-image-name $(acrLoginServer)/$(frontendImageName):$(imageTag) `
                     --container-registry-url https://$(acrLoginServer) `
                     --container-registry-user $(acrUser) `
@@ -674,11 +697,76 @@ stages:
 
                   az webapp config appsettings set `
                     --name $(frontendAppQA) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --settings `
                       "PORT=3000" `
                       "WEBSITES_PORT=3000" `
-                      "NEXT_PUBLIC_API_URL=https://$(backendAppQA).azurewebsites.net"
+                      "RUNTIME_PUBLIC_API_URL=$(backendUrlQA)" `
+                      "NEXT_PUBLIC_API_URL=$(backendUrlQA)" `
+                      "INTERNAL_API=$(backendUrlQA)"
+
+            - task: PowerShell@2
+              displayName: 'Health Check Frontend QA (/)'
+              inputs:
+                targetType: 'inline'
+                script: |
+                  $url = "$(frontendUrlQA)/"
+                  for ($i = 1; $i -le 8; $i++) {
+                    Start-Sleep -Seconds 15
+                    try {
+                      $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 60
+                      if ($resp.StatusCode -eq 200) { Write-Host "Frontend QA OK"; exit 0 }
+                    } catch { Write-Host ("Intento {0}: {1}" -f $i, $_.Exception.Message) }
+                  }
+                  throw "Frontend QA no respondió 200 en $url"
+
+  # ======================================================
+  # Pruebas de integración E2E (Cypress) contra QA
+  # Si fallan, el stage Deploy_QA falla y no se pide aprobación para PROD.
+  # ======================================================
+  - job: E2E_QA
+    displayName: 'Integration Tests (Cypress) on QA'
+    pool: { name: $(agentPool) }
+    dependsOn: DeployFrontendQA
+    steps:
+    - checkout: self
+      clean: true
+
+    - task: NodeTool@0
+      displayName: 'Use Node.js $(nodeVersion)'
+      inputs:
+        versionSpec: '$(nodeVersion)'
+
+    - script: |
+        cd $(frontendPath)
+        npm ci --prefer-offline --no-audit --no-fund
+      displayName: 'Install Frontend Dependencies (incl. Cypress)'
+
+    - script: |
+        cd $(frontendPath)
+        npx cypress run --browser electron --config baseUrl=$(frontendUrlQA)
+      displayName: 'Run Cypress E2E against QA'
+      env:
+        CYPRESS_API_URL: '$(backendUrlQA)'
+
+    - task: PublishTestResults@2
+      displayName: 'Publish Cypress Results (JUnit)'
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: 'JUnit'
+        testResultsFiles: '$(frontendPath)/cypress/results/*.xml'
+        mergeTestResults: true
+        testRunTitle: 'E2E Cypress (QA)'
+        failTaskOnFailedTests: true
+
+    - task: PublishBuildArtifacts@1
+      displayName: 'Publish Cypress screenshots/videos'
+      condition: failed()
+      continueOnError: true
+      inputs:
+        PathtoPublish: '$(frontendPath)/cypress/screenshots'
+        ArtifactName: 'cypress-screenshots'
+        publishLocation: 'Container'
 
 - stage: Deploy_PROD
   displayName: 'Deploy to PROD (Approval)'
@@ -702,7 +790,7 @@ stages:
                 inlineScript: |
                   az webapp config container set `
                     --name $(backendAppProd) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --container-image-name $(acrLoginServer)/$(backendImageName):$(imageTag) `
                     --container-registry-url https://$(acrLoginServer) `
                     --container-registry-user $(acrUser) `
@@ -710,22 +798,27 @@ stages:
 
                   az webapp config appsettings set `
                     --name $(backendAppProd) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --settings `
                       "PORT=8000" `
                       "WEBSITES_PORT=8000" `
-                      "ENV=production" `
-                      "DATABASE_URL=$(DATABASE_URL_PROD)"
+                      "ENV=production"
+                  # DATABASE_URL y JWT_SECRET: App Settings de la Web App PROD (ver provision_azure.ps1).
 
             - task: PowerShell@2
               displayName: 'Health Check PROD (/health)'
               inputs:
                 targetType: 'inline'
                 script: |
-                  $ErrorActionPreference = 'Stop'
-                  Write-Host "Esperando 20s a que arranque..."; Start-Sleep -Seconds 20
-                  $resp = Invoke-WebRequest -Uri "$(backendUrlProd)/health" -UseBasicParsing
-                  if ($resp.StatusCode -ne 200) { throw "Health check FAILED: $($resp.StatusCode)" }
+                  $url = "$(backendUrlProd)/health"
+                  for ($i = 1; $i -le 6; $i++) {
+                    Start-Sleep -Seconds 15
+                    try {
+                      $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 60
+                      if ($resp.StatusCode -eq 200) { Write-Host "Backend PROD OK"; exit 0 }
+                    } catch { Write-Host ("Intento {0}: {1}" -f $i, $_.Exception.Message) }
+                  }
+                  throw "Health check PROD FAILED después de 6 intentos contra $url"
 
   - deployment: DeployFrontendProd
     displayName: 'Deploy Frontend (PROD)'
@@ -746,7 +839,7 @@ stages:
                 inlineScript: |
                   az webapp config container set `
                     --name $(frontendAppProd) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --container-image-name $(acrLoginServer)/$(frontendImageName):$(imageTag) `
                     --container-registry-url https://$(acrLoginServer) `
                     --container-registry-user $(acrUser) `
@@ -754,8 +847,25 @@ stages:
 
                   az webapp config appsettings set `
                     --name $(frontendAppProd) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --settings `
                       "PORT=3000" `
                       "WEBSITES_PORT=3000" `
-                      "NEXT_PUBLIC_API_URL=https://$(backendAppProd).azurewebsites.net"
+                      "RUNTIME_PUBLIC_API_URL=$(backendUrlProd)" `
+                      "NEXT_PUBLIC_API_URL=$(backendUrlProd)" `
+                      "INTERNAL_API=$(backendUrlProd)"
+
+            - task: PowerShell@2
+              displayName: 'Health Check Frontend PROD (/)'
+              inputs:
+                targetType: 'inline'
+                script: |
+                  $url = "$(frontendUrlProd)/"
+                  for ($i = 1; $i -le 8; $i++) {
+                    Start-Sleep -Seconds 15
+                    try {
+                      $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 60
+                      if ($resp.StatusCode -eq 200) { Write-Host "Frontend PROD OK"; exit 0 }
+                    } catch { Write-Host ("Intento {0}: {1}" -f $i, $_.Exception.Message) }
+                  }
+                  throw "Frontend PROD no respondió 200 en $url"
