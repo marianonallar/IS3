@@ -85,21 +85,23 @@ stages:
 
     # ==============================
     # SonarCloud - Prepare (CLI)
+    # Condición en tiempo de compilación (${{ }}): si sonarEnabled != 'true' los pasos
+    # no se incluyen, así el pipeline corre aunque la extensión SonarCloud no esté instalada.
     # ==============================
-    - task: SonarCloudPrepare@1
-      displayName: 'Prepare analysis on SonarCloud'
-      condition: and(succeeded(), eq(variables['sonarEnabled'], 'true'))
-      inputs:
-        SonarCloud: '$(sonarServiceConnection)'
-        organization: '$(sonarOrganization)'
-        scannerMode: 'CLI'
-        configMode: 'manual'
-        cliProjectKey: '$(sonarProjectKey)'
-        cliProjectName: 'IS3'
-        extraProperties: |
-          sonar.projectBaseDir=$(System.DefaultWorkingDirectory)
-          sonar.javascript.lcov.reportPaths=$(frontendPath)/coverage/lcov.info
-          sonar.exclusions=**/node_modules/**,**/*.test.ts,**/*.test.tsx,**/__tests__/**,**/cypress/**
+    - ${{ if eq(variables.sonarEnabled, 'true') }}:
+      - task: SonarCloudPrepare@3
+        displayName: 'Prepare analysis on SonarCloud'
+        inputs:
+          SonarCloud: '$(sonarServiceConnection)'
+          organization: '$(sonarOrganization)'
+          scannerMode: 'cli'
+          configMode: 'manual'
+          cliProjectKey: '$(sonarProjectKey)'
+          cliProjectName: 'IS3'
+          extraProperties: |
+            sonar.projectBaseDir=$(System.DefaultWorkingDirectory)
+            sonar.javascript.lcov.reportPaths=$(frontendPath)/coverage/lcov.info
+            sonar.exclusions=**/node_modules/**,**/*.test.ts,**/*.test.tsx,**/__tests__/**,**/cypress/**
 
     - task: NodeTool@0
       displayName: 'Use Node.js $(nodeVersion)'
@@ -255,16 +257,15 @@ stages:
     # ==============================
     # SonarCloud - Run analysis
     # ==============================
-    - task: SonarCloudAnalyze@1
-      displayName: 'Run SonarCloud Code Analysis'
-      condition: and(succeeded(), eq(variables['sonarEnabled'], 'true'))
+    - ${{ if eq(variables.sonarEnabled, 'true') }}:
+      - task: SonarCloudAnalyze@3
+        displayName: 'Run SonarCloud Code Analysis'
 
-    # Opcional: Quality Gate (PR decoration / status en build)
-    - task: SonarCloudPublish@1
-      displayName: 'Publish SonarCloud Quality Gate Result'
-      condition: and(succeeded(), eq(variables['sonarEnabled'], 'true'))
-      inputs:
-        pollingTimeoutSec: '300'
+      # Quality Gate (status en build)
+      - task: SonarCloudPublish@3
+        displayName: 'Publish SonarCloud Quality Gate Result'
+        inputs:
+          pollingTimeoutSec: '300'
 
     - task: PublishCodeCoverageResults@2
       displayName: 'Publish Frontend Coverage (Cobertura)'
