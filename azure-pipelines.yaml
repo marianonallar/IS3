@@ -401,22 +401,20 @@ stages:
 
             # JUnit: re-ejecutar tests sólo para generar reporte JUnit, sin romper pipeline si falla esta parte
             Write-Host "[Backend Tests] Generating JUnit report with go-junit-report..."
-            go test ./... -v > test-output.txt
-            $goTest2 = $LASTEXITCODE
-            Write-Host "[Backend Tests] go test (for JUnit) exit code: $goTest2"
-
+            # Se usa cmd para las redirecciones: en Windows PowerShell 5.1 '>' escribe UTF-16
+            # y Azure DevOps no puede leer el XML (error "carácter 0x00").
             if (Test-Path $junitExe) {
-              type test-output.txt | & $junitExe -set-exit-code > junit-report.xml
+              cmd /c "go test ./... -v 2>&1 | `"$junitExe`" -set-exit-code > junit-report.xml"
               $junitExit = $LASTEXITCODE
-              Write-Host "[Backend Tests] go-junit-report exit code: $junitExit"
+              Write-Host "[Backend Tests] go test + go-junit-report exit code: $junitExit"
             } else {
               Write-Warning "[Backend Tests] go-junit-report.exe not found at $junitExe. Skipping JUnit generation."
             }
 
             # Cobertura XML desde coverage.out generado por el script de cobertura
-            if (Test-Path 'coverage.out' -and (Test-Path $cobExe)) {
+            if ((Test-Path 'coverage.out') -and (Test-Path $cobExe)) {
               Write-Host "[Backend Tests] Generating Cobertura XML from coverage.out..."
-              & $cobExe -i coverage.out -o coverage.cobertura.xml
+              cmd /c "`"$cobExe`" < coverage.out > coverage.cobertura.xml"
               $cobExit = $LASTEXITCODE
               Write-Host "[Backend Tests] gocover-cobertura exit code: $cobExit"
             } else {
