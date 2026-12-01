@@ -114,6 +114,8 @@ stages:
         echo Installing frontend dependencies...
         if exist package-lock.json ( npm ci --prefer-offline --no-audit --no-fund ) else ( npm i --no-audit --no-fund )
       displayName: 'Install Frontend Dependencies'
+      env:
+        CYPRESS_INSTALL_BINARY: '0'   # el binario de Cypress (~500 MB) sólo se necesita en el job E2E_QA
 
     - script: |
         cd $(frontendPath)
