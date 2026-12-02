@@ -448,30 +448,22 @@ stages:
             } catch { Write-Host "Cobertura XML not well-formed, using raw replace fallback"; $xml = $null }
 
             if ($xml -ne $null -and $xml.coverage) {
-              if ($xml.coverage.sources -and $xml.coverage.sources.source) {
-                foreach ($src in @($xml.coverage.sources.source)) { $src.'#text' = "." }
-              }
+              # SelectNodes devuelve siempre nodos XML. Con la notación de puntos, un <source>
+              # que sólo tiene texto llega como string y asignarle '#text' rompe el paso.
+              foreach ($src in $xml.SelectNodes('/coverage/sources/source')) { $src.InnerText = "." }
               $prefixes = @(
                 "$(Build.SourcesDirectory)\",
                 "$(Build.SourcesDirectory)/",
                 "$(System.DefaultWorkingDirectory)\",
                 "$(System.DefaultWorkingDirectory)/"
               )
-              $classes = @()
-              if ($xml.coverage.packages) {
-                foreach ($pkg in @($xml.coverage.packages.package)) {
-                  if ($pkg.classes -and $pkg.classes.class) { $classes += @($pkg.classes.class) }
-                }
+              foreach ($cls in $xml.SelectNodes('//class[@filename]')) {
+                $fn = $cls.GetAttribute('filename')
+                foreach ($p in $prefixes) { $fn = $fn -replace [Regex]::Escape($p), '' }
+                $fn = ($fn -replace '\\','/').TrimStart('/')
+                $cls.SetAttribute('filename', $fn)
               }
-              foreach ($cls in $classes) {
-                if (-not $cls.filename) { continue }
-                $fn = [string]$cls.filename
-                foreach ($p in $prefixes) { if ($fn -like "*${p}*") { $fn = $fn -replace [Regex]::Escape($p), '' } }
-                $fn = $fn -replace '\\','/'
-                if ($fn.StartsWith('/')) { $fn = $fn.TrimStart('/') }
-                $cls.filename = $fn
-              }
-              $xml.Save($file)
+              $xml.Save((Resolve-Path $file).Path)
             } else {
               $content = Get-Content -Raw -Path $file
               foreach ($root in @("$(Build.SourcesDirectory)", "$(System.DefaultWorkingDirectory)")) {
