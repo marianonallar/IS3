@@ -743,6 +743,27 @@ stages:
         npm ci --prefer-offline --no-audit --no-fund
       displayName: 'Install Frontend Dependencies (incl. Cypress)'
 
+    - task: PowerShell@2
+      displayName: 'Warm-up QA (precalentar páginas antes de Cypress)'
+      inputs:
+        targetType: 'inline'
+        script: |
+          # Cada ruta se pide hasta que responda 200 en menos de 5s (o se agotan los intentos).
+          foreach ($path in @('/', '/auth/login', '/auth/register', '/courses', '/my-courses')) {
+            $url = "$(frontendUrlQA)$path"
+            for ($i = 1; $i -le 10; $i++) {
+              $sw = [Diagnostics.Stopwatch]::StartNew()
+              try {
+                $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 120
+                $s = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+                Write-Host "$url -> $($r.StatusCode) en ${s}s"
+                if ($r.StatusCode -eq 200 -and $s -lt 5) { break }
+              } catch { Write-Host "$url intento ${i}: $($_.Exception.Message)" }
+              Start-Sleep -Seconds 5
+            }
+          }
+          Invoke-WebRequest -Uri "$(backendUrlQA)/health" -UseBasicParsing -TimeoutSec 60 | Out-Null
+
     - script: |
         cd $(frontendPath)
         npx cypress run --browser electron --config baseUrl=$(frontendUrlQA)
