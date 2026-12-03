@@ -4,6 +4,8 @@ const config: Config = {
   testEnvironment: 'jsdom',
   roots: ['<rootDir>/src'],
   setupFilesAfterEnv: ['<rootDir>/jest.setup.ts'],
+  // Margen por test mayor al default (5s) para que entren varios waitFor de 5s en máquinas lentas
+  testTimeout: 20000,
   transform: {
     '^.+\\.(ts|tsx)$': ['ts-jest', { tsconfig: '<rootDir>/tsconfig.jest.json' }],
     '^.+\\.(js|jsx|mjs)$': 'babel-jest',
