@@ -601,6 +601,7 @@ stages:
 
       - task: Docker@2
         displayName: 'Build & Push Backend'
+        retryCountOnTaskFailure: 2   # el push sale por la conexión de la casa: un corte no debe tirar el pipeline
         inputs:
           command: 'buildAndPush'
           repository: '$(backendImageName)'          # <- repo limpio en ACR: is3-backend
@@ -611,6 +612,7 @@ stages:
 
       - task: Docker@2
         displayName: 'Build & Push Frontend'
+        retryCountOnTaskFailure: 2   # imagen de ~1,5 GB: reintenta si se corta la subida al ACR
         inputs:
           command: 'buildAndPush'
           repository: '$(frontendImageName)'         # <- repo limpio en ACR: is3-frontend
