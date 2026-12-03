@@ -626,7 +626,8 @@ stages:
                     --settings `
                       "PORT=8000" `
                       "WEBSITES_PORT=8000" `
-                      "ENV=qa"
+                      "ENV=qa" `
+                      "SEED_DEMO_DATA=true"
                   # DATABASE_URL y JWT_SECRET viven como App Settings de la Web App
                   # (cargados por scripts/provision_azure.ps1); el pipeline no los pisa.
 
@@ -816,7 +817,8 @@ stages:
                     --settings `
                       "PORT=8000" `
                       "WEBSITES_PORT=8000" `
-                      "ENV=production"
+                      "ENV=production" `
+                      "SEED_DEMO_DATA=true"
                   # DATABASE_URL y JWT_SECRET: App Settings de la Web App PROD (ver provision_azure.ps1).
 
             - task: PowerShell@2

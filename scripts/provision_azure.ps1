@@ -174,9 +174,9 @@ $backQaUrl   = "https://$backQa.azurewebsites.net"
 $backProdUrl = "https://$backProd.azurewebsites.net"
 
 Invoke-Az webapp config appsettings set --resource-group $rg --name $backQa -o none --settings `
-  "PORT=8000" "WEBSITES_PORT=8000" "ENV=qa" "DATABASE_URL=$dbUrlQa" "JWT_SECRET=$(New-RandomSecret)"
+  "PORT=8000" "WEBSITES_PORT=8000" "ENV=qa" "SEED_DEMO_DATA=true" "DATABASE_URL=$dbUrlQa" "JWT_SECRET=$(New-RandomSecret)"
 Invoke-Az webapp config appsettings set --resource-group $rg --name $backProd -o none --settings `
-  "PORT=8000" "WEBSITES_PORT=8000" "ENV=production" "DATABASE_URL=$dbUrlProd" "JWT_SECRET=$(New-RandomSecret)"
+  "PORT=8000" "WEBSITES_PORT=8000" "ENV=production" "SEED_DEMO_DATA=true" "DATABASE_URL=$dbUrlProd" "JWT_SECRET=$(New-RandomSecret)"
 
 Invoke-Az webapp config appsettings set --resource-group $rg --name $frontQa -o none --settings `
   "PORT=3000" "WEBSITES_PORT=3000" "RUNTIME_PUBLIC_API_URL=$backQaUrl" "NEXT_PUBLIC_API_URL=$backQaUrl" "INTERNAL_API=$backQaUrl"
