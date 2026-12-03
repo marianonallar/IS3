@@ -78,10 +78,15 @@ stages:
     displayName: 'Build Frontend (Next.js)'
     pool: { name: $(agentPool) }
     steps:
+    # Agente self-hosted: el workspace persiste entre corridas. En vez de clean: true
+    # (que borra node_modules y obliga a reinstalar ~15 min) se limpia todo MENOS node_modules.
     - checkout: self
-      clean: true
+      clean: false
       displayName: 'Checkout Source Code'
       fetchDepth: 0
+
+    - script: git reset --hard HEAD && git clean -ffdx -e node_modules
+      displayName: 'Clean workspace (conserva node_modules)'
 
     # ==============================
     # SonarCloud - Prepare (CLI)
@@ -109,11 +114,26 @@ stages:
         versionSpec: '$(nodeVersion)'
         checkLatest: false
 
-    - script: |
-        cd $(frontendPath)
-        echo Installing frontend dependencies...
-        if exist package-lock.json ( npm ci --prefer-offline --no-audit --no-fund ) else ( npm i --no-audit --no-fund )
+    # npm ci sólo si cambió package-lock.json (o la versión de Node); si no, se reutiliza
+    # el node_modules de la corrida anterior. La "huella" se guarda en node_modules/.is3-lock-hash.
+    - task: PowerShell@2
       displayName: 'Install Frontend Dependencies'
+      inputs:
+        targetType: 'inline'
+        script: |
+          $ErrorActionPreference = 'Stop'
+          cd "$(System.DefaultWorkingDirectory)/$(frontendPath)"
+          $hash  = (Get-FileHash package-lock.json -Algorithm SHA256).Hash + "-node$(nodeVersion)"
+          $stamp = 'node_modules/.is3-lock-hash'
+          if ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $hash)) {
+            Write-Host "package-lock.json sin cambios: se reutiliza node_modules (se omite npm ci)"
+          } else {
+            Write-Host "package-lock.json cambió o no hay node_modules: npm ci"
+            if (Test-Path $stamp) { Remove-Item $stamp }
+            npm ci --prefer-offline --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw "npm ci falló (exit $LASTEXITCODE)" }
+            Set-Content -Path $stamp -Value $hash -Encoding ascii
+          }
       env:
         CYPRESS_INSTALL_BINARY: '0'   # el binario de Cypress (~500 MB) sólo se necesita en el job E2E_QA
 
@@ -136,7 +156,7 @@ stages:
           cd $frontendRoot
 
           # Asegurar reporter JUnit disponible sin modificar package.json
-          npm i --no-save jest-junit
+          if (-not (Test-Path node_modules/jest-junit)) { npm i --no-save jest-junit }
 
           # Configurar salida JUnit y generar Cobertura + LCov
           $testResultsDir = Join-Path $frontendRoot "test-results"
@@ -318,8 +338,11 @@ stages:
     dependsOn: BuildFrontend
     steps:
     - checkout: self
-      clean: true
+      clean: false
       displayName: 'Checkout Source Code'
+
+    - script: git reset --hard HEAD && git clean -ffdx -e node_modules
+      displayName: 'Clean workspace (conserva node_modules)'
 
     - task: GoTool@0
       displayName: 'Use Go $(goVersion)'
@@ -331,7 +354,8 @@ stages:
         go version
         echo Descargar dependencias...
         go mod download
-        go mod verify
+        REM Sin "go mod verify": re-hashea toda la caché de módulos (~4,5 min en el agente).
+        REM go mod download ya valida cada módulo descargado contra go.sum.
       displayName: 'Download Backend Dependencies'
 
     - script: |
@@ -388,12 +412,12 @@ stages:
           # 3) (Opcional) Generar JUnit + Cobertura si las herramientas están disponibles
           try {
             Write-Host "[Backend Tests] Installing go-junit-report and gocover-cobertura (optional)..."
-            go install github.com/jstemmer/go-junit-report/v2@latest
-            go install github.com/boumenot/gocover-cobertura@latest
-
             $gopath   = (go env GOPATH)
             $junitExe = Join-Path $gopath 'bin\go-junit-report.exe'
             $cobExe   = Join-Path $gopath 'bin\gocover-cobertura.exe'
+            # Sólo se instalan si faltan (en el agente self-hosted quedan de corridas anteriores)
+            if (-not (Test-Path $junitExe)) { go install github.com/jstemmer/go-junit-report/v2@latest }
+            if (-not (Test-Path $cobExe))   { go install github.com/boumenot/gocover-cobertura@latest }
 
             if (-not (Test-Path "$(backendPath)\test-results")) {
               New-Item -ItemType Directory -Path "$(backendPath)\test-results" | Out-Null
@@ -564,7 +588,10 @@ stages:
     pool: { name: $(agentPool) }
     steps:
       - checkout: self
-        clean: true
+        clean: false
+
+      - script: git reset --hard HEAD && git clean -ffdx -e node_modules
+        displayName: 'Clean workspace (conserva node_modules)'
 
       - task: Docker@2
         displayName: 'Login to ACR'
@@ -724,17 +751,39 @@ stages:
     dependsOn: DeployFrontendQA
     steps:
     - checkout: self
-      clean: true
+      clean: false
+
+    - script: git reset --hard HEAD && git clean -ffdx -e node_modules
+      displayName: 'Clean workspace (conserva node_modules)'
 
     - task: NodeTool@0
       displayName: 'Use Node.js $(nodeVersion)'
       inputs:
         versionSpec: '$(nodeVersion)'
 
-    - script: |
-        cd $(frontendPath)
-        npm ci --prefer-offline --no-audit --no-fund
+    # Mismo criterio que en CI: npm ci sólo si cambió package-lock.json.
+    # El binario de Cypress vive en la caché del usuario (%LOCALAPPDATA%\Cypress);
+    # "cypress install" no hace nada si ya está la versión correcta.
+    - task: PowerShell@2
       displayName: 'Install Frontend Dependencies (incl. Cypress)'
+      inputs:
+        targetType: 'inline'
+        script: |
+          $ErrorActionPreference = 'Stop'
+          cd "$(System.DefaultWorkingDirectory)/$(frontendPath)"
+          $hash  = (Get-FileHash package-lock.json -Algorithm SHA256).Hash + "-node$(nodeVersion)"
+          $stamp = 'node_modules/.is3-lock-hash'
+          if ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $hash)) {
+            Write-Host "package-lock.json sin cambios: se reutiliza node_modules (se omite npm ci)"
+          } else {
+            Write-Host "package-lock.json cambió o no hay node_modules: npm ci"
+            if (Test-Path $stamp) { Remove-Item $stamp }
+            npm ci --prefer-offline --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw "npm ci falló (exit $LASTEXITCODE)" }
+            Set-Content -Path $stamp -Value $hash -Encoding ascii
+          }
+          npx cypress install
+          if ($LASTEXITCODE -ne 0) { throw "cypress install falló (exit $LASTEXITCODE)" }
 
     - task: PowerShell@2
       displayName: 'Warm-up QA (precalentar páginas antes de Cypress)'
