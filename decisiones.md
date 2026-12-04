@@ -1,183 +1,307 @@
-# Decisiones del Proyecto
+# Decisiones técnicas – TP Integrador IS3
 
-Este documento resume qué hicimos, por qué lo hicimos y cómo comprobamos que funciona, siguiendo los puntos que pide el trabajo práctico.
-
----
-## 1) Elegimos y preparamos la aplicación
-- Selección: usamos una plataforma de cursos que ya habíamos trabajado en otra materia. Esto nos permitió enfocarnos en Docker y entornos, y no en inventar una app nueva.
-- Repositorio: subimos todo a GitHub en un mono‑repo con dos carpetas claras: `ucc-arq-soft-front` (frontend) y `ucc-soft-arch-golang` (backend).
-- Entorno Docker: instalamos Docker Desktop y configuramos Compose para poder levantar frontend, backend y base de datos con un solo comando. Dejamos por escrito las decisiones para que cualquiera del equipo pueda reproducirlo.
-
-¿Por qué esta app? Porque ya la conocíamos, tenía frontend, backend, y nos servía para practicar lo que pide el TP (contenedores, imágenes, QA/PROD, volúmenes, etc.).
-
----
-## 2) Construimos imágenes personalizadas
-- Dockerfile del backend (Go): usamos un build en dos etapas (multi‑stage). Primero compilamos el binario en una imagen de Go, y después lo pasamos a una imagen final más liviana (Alpine). Resultado: imagen más chica y más segura.
-- Dockerfile del frontend (Next.js): también multi‑stage. Instalamos dependencias, hacemos el build de producción y dejamos una imagen final que sólo corre la app.
-- Imagen base: elegimos imágenes oficiales (Go y Node 18 en Alpine) por estabilidad y tamaño reducido.
-- Etiquetado: usamos tags claros (por ejemplo, `v1.0`). La idea es que cada versión tenga su etiqueta para saber exactamente qué estamos corriendo.
-
-Notas de estructura: menos capas, menos peso, arranque rápido y sin herramientas de desarrollo en la imagen final.
-
----
-## 3) Publicamos en Docker Hub (versionado)
-- Subimos las imágenes a Docker Hub con el usuario `nallarmariano` (se puede cambiar por variable si se usa otro usuario).
-- Estrategia de tags: usamos `v1.0` como versión estable. Los entornos (QA/PROD) comparten la misma imagen y cambian por variables. Evitamos “pisar” un tag: si hay cambios, creamos `v1.1`, `v1.2`, etc.
-- Beneficio: podemos “anclar” un despliegue a una versión exacta y volver atrás si hace falta.
-
----
-- Subimos las imágenes a Docker Hub con el usuario `nallarmariano` (se puede cambiar por variable si se usa otro usuario).
-- Estrategia de tags: usamos `v1.0` como versión estable. Los entornos (QA/PROD) comparten la misma imagen y cambian por variables. Evitamos “pisar” un tag: si hay cambios, creamos `v1.1`, `v1.2`, etc.
-- Beneficio: podemos “anclar” un despliegue a una versión exacta y volver atrás si hace falta.
+Este documento explica **qué se construyó, por qué se tomó cada decisión y cómo se verifica**. Está pensado para la defensa del TP Integrador de Ingeniería de Software 3 (UCC). El README tiene la versión corta y los comandos.
 
 ---
 
-## 4) Base de datos en contenedor y persistencia
-  - En el combinado: `db_data` (prod) y `db_data_qa` (qa)
-  - En prod: `db_data_prod`
-  - En qa: `db_data_qa`
+## 1. La aplicación
 
-## 5) QA y PROD con la misma imagen (variables de entorno)
-  - PROD: frontend 3000, backend 8000, DB 5432
-  - QA: frontend 3001, backend 8001, DB 5433
+Plataforma de cursos online:
 
-En resumen: una sola imagen, dos comportamientos según variables y puertos. Sin rebuild para cambiar de entorno.
+| Capa | Tecnología | Carpeta |
+|---|---|---|
+| Frontend | Next.js 14 (React, TypeScript, Tailwind) | `ucc-arq-soft-front/` |
+| Backend | Go 1.22 (Gin + GORM), API REST con JWT | `ucc-soft-arch-golang/` |
+| Base de datos | PostgreSQL 16 | Azure Database for PostgreSQL Flexible |
 
-## 6) Entorno reproducible con docker-compose
-  - `docker-compose.yaml` (combinado: levanta QA y PROD a la vez)
-  - `docker-compose.prod.yml` (sólo PROD)
-  - `docker-compose.qa.yml` (sólo QA)
-  - `DOCKER_USER` (usuario de Docker Hub)
-  - `FRONTEND_TAG` / `BACKEND_TAG`
-  - `QA_FRONTEND_TAG` / `QA_BACKEND_TAG`
+Funcionalidades:
+- registro y login;
+- listado y detalle de cursos, y cursos destacados ("Top Courses");
+- inscripción y "My Courses";
+- comentarios y ratings;
+- ABM de cursos para administradores.
 
-Esto permite que el entorno se ejecute igual en cualquier máquina que tenga Docker y acceso a Internet.
-
-## 7) Versión etiquetada y uso en Compose
-
-## Evidencia de funcionamiento (resumen)
-
-## Problemas comunes y cómo los resolvimos
- - El frontend QA mostraba datos de PROD: antes de la mejora, Next.js “horneaba” la URL. Lo solucionamos generando la configuración en runtime y usando una sola imagen.
- - Acceso a la DB desde el host: no funciona con el nombre del servicio (`db_qa`) desde afuera; se accede con `localhost:5433` (QA) o `localhost:5432` (PROD).
-
-## Notas finales
-El objetivo fue dejar algo simple, claro y que se pueda explicar en la defensa: una app conocida, imágenes pequeñas, QA y PROD corriendo al mismo tiempo con la misma imagen, datos persistentes y versiones controladas.
-
-## TP05 – CI/CD Release (build once, deploy many)
-
-### Arquitectura elegida (cloud + release)
-
-- Elegimos Azure Web Apps (Linux/Containers) para desplegar el backend (Go) y opcionalmente el frontend (Next.js). Esto nos permite cumplir el patrón “build once → deploy many” con imágenes inmutables.
-- Usamos Azure Container Registry (ACR) como registry privado para las imágenes (requisito del TP08 y base del TP05).
-- En Azure DevOps utilizamos un pipeline multi-stage YAML con Environments QA (sin aprobación) y PROD (con aprobación manual).
-
-### Estrategia “build once → deploy many”
-
-- Construimos la imagen del backend UNA sola vez, la publicamos en ACR con un tag inmutable (BuildId) y desplegamos el mismo tag a QA y, tras aprobación, a PROD.
-- Beneficio: el binario que validamos en QA es exactamente el que llega a PROD (sin re-builds intermedios).
-
-### Stages y aprobaciones
-
-- BuildAndPush (TP08): docker build del backend Go y push a ACR.
-- Deploy_QA: despliegue del mismo tag a la Web App QA y health check a `/health`.
-- Deploy_PROD: requiere aprobación manual en el Environment PROD; luego despliegue y health check a `/health`.
-
-### Variables y secretos por entorno
-  - PORT=8000
-  - DATABASE_URL (QA/PROD difieren en host/credenciales; en Azure usar sslmode=require)
-  - RUNTIME_PUBLIC_API_URL: URL pública del backend del mismo entorno.
-  - INTERNAL_API: en este escenario, también la URL pública del backend (front y back están en Web Apps separadas).
-  - NEXT_PUBLIC_API_URL: opcional, igual a RUNTIME_PUBLIC_API_URL para consistencia.
-
-### Evidencias previstas
-
-- Capturas de: ACR con la imagen `is3-backend:<BuildId>`, pipelines exitosos (QA y PROD), aprobación manual, health checks 200 OK en QA y PROD, App Settings configurados por entorno en Web Apps.
-
-### Rollback
-
-- Simple: redeploy del tag anterior desde el historial del pipeline (mismo artifact/imágen ya publicada en ACR). Alternativa: disparar manualmente el pipeline de deploy-only (`azure-pipelines.deploy.yaml`) seteando `imageTag` al valor anterior.
-
-### Archivos de pipeline agregados
-  - `azure-pipelines.release.yaml`: BuildAndPush → Deploy_Testing → Deploy_Prod (todo en uno, build y deploy).
-  - `azure-pipelines.deploy.yaml`: sólo despliegue QA/Prod consumiendo un `imageTag` ya existente en ACR.
-  - `azure-pipelines.tp05-08-backend.yaml`: pipeline enfocado en backend Go + ACR + Web App (Linux/Containers) con QA→PROD, aprobaciones y health checks (cubre TP05 y TP08).
-  - Requisitos comunes:
-    - Service connection Docker Registry (ACR): para login/push o referenciar imágenes.
-    - Service connection Azure Resource Manager: para Web Apps.
-    - Environments `is3-qa` (sin aprobación) e `is3-prod` (con aprobación manual configurada).
-
-### Aprobaciones y responsables
-- Environment `is3-prod` con aprobación manual requerida.
-- Responsables sugeridos:
-  - Líder técnico (aprobación primaria).
-  - Docente/ayudante (si aplica, como observador o segundo aprobador).
-- Criterios de aprobación:
-  - QA en verde (health checks OK, smoke tests básicos desde el frontend).
-  - No hay errores críticos en el despliegue.
- 
-#### Proceso concreto de aprobación (Gates)
-1. El pipeline `azure-pipelines.deploy.yaml` despliega QA con el tag construido en TP04 y ejecuta health checks.
-2. Si QA falla (código ≠ 200 en `/health` o `/`), el pipeline termina y no se solicita aprobación.
-3. Si QA pasa, Azure DevOps queda esperando aprobación manual en el Environment `is3-prod`:
-   - Los aprobadores revisan: página frontend QA cargó, endpoint `/health` en QA responde, cambios esperados OK.
-   - Verifican en ACR que el tag existe y no fue modificado (inmutabilidad).
-4. Aprobación manual: se hace click en "Approve" con comentario breve (ej.: "QA OK, procedemos a Prod").
-5. Se ejecuta despliegue a Prod (mismo tag) y health checks.
-6. Registro de evidencia: captura de pantalla del diálogo de aprobación + resultado final del job en Prod.
-
-#### Gates adicionales (opcionales)
-- Escaneo de seguridad de imagen antes de Prod (herramienta externa o extensión DevOps).
-- Gate de disponibilidad: un script que verifica latencia media del backend QA < X ms.
-- Gate de rollback automático: si `/health` en Prod falla 3 veces seguidas (status != 200), disparar redeploy del tag anterior manualmente.
-
-Con esto, el binario/imágenes validadas en Testing son exactamente las que llegan a Producción tras la aprobación manual.
-
----
-## Inventario de recursos (Paso 1)
-
-- Región: Brazil South (brazilsouth)
-- Resource Groups:
-  - rg-is3-qa (QA)
-  - rg-is3-prod (Prod)
-  - rg-is3-shared (compartido para ACR/ASP)
-- ACR: is3acr (SKU Basic) en rg-is3-shared
-- App Service Plan (Linux): asp-is3-shared (SKU B1) en rg-is3-shared
-- Web Apps:
-  - is3-backend-qa (rg-is3-qa)
-  - is3-frontend-qa (rg-is3-qa)
-  - is3-backend-prod (rg-is3-prod)
-  - is3-frontend-prod (rg-is3-prod)
-- PostgreSQL Flexible:
-  - is3pgqa (rg-is3-qa), DB app, usuario app
-  - is3pgprod (rg-is3-prod), DB app, usuario app
-
-Notas:
-- DOCKER_REGISTRY_SERVER_* configurado en las Web Apps para permitir pull de imágenes privadas del ACR.
-- DATABASE_URL (Flexible Server): formato `postgres://app:<PASS>@<server>.postgres.database.azure.com:5432/app?sslmode=require`.
-- Deploy_Prod: despliega el mismo tag a producción y revalida salud; si falla, se recomienda redeploy del tag previo.
+**Por qué esta app:** ya la conocíamos de otra materia y tiene las tres capas (front, back y base de datos) que pide el Integrador, así que el foco quedó en Docker, CI/CD y testing, no en programar una app nueva.
 
 ---
 
-## TP08 – Azure Container Registry (ACR) aplicado al backend Go
+## 2. Arquitectura en Azure
 
-### Objetivo
-Construir y versionar la imagen del backend (Go) y publicarla en ACR, integrándose con el pipeline de TP05 para hacer CD a QA y PROD.
+```mermaid
+flowchart LR
+  dev[GitHub<br/>marianonallar/IS3] -->|push / PR a main| ado[Azure DevOps<br/>pipeline multi-stage]
+  ado -->|corre en| agent[Agente self-hosted<br/>pool IS3-local]
+  agent -->|docker push :BuildId| acr[(ACR<br/>acris3nallar)]
+  acr -->|mismo tag| qa[Web Apps QA<br/>is3-front-qa / is3-back-qa]
+  acr -->|mismo tag, con aprobación| prod[Web Apps PROD<br/>is3-front-prod / is3-back-prod]
+  qa --> dbqa[(Postgres<br/>base app_qa)]
+  prod --> dbprod[(Postgres<br/>base app_prod)]
+```
 
-### Decisiones técnicas
-- Registry: ACR por cercanía con Web Apps, RBAC/identidades y rendimiento en pulls.
-- Tagging: usamos `$(Build.BuildId)` como tag inmutable; opcionalmente se pueden agregar tags semánticos (vX.Y.Z) en releases.
-- Seguridad: las credenciales de ACR se manejan mediante un Service Connection de tipo Docker Registry en Azure DevOps; no se versionan secretos.
+Todos los recursos están en el resource group `rg-is3-nallar`. Los crea `scripts/provision_azure.ps1` y los borra `scripts/teardown_azure.ps1`.
 
-### Flujo de publicación
-1) `Docker@2 login` usando el service connection a ACR.
-2) `Docker@2 buildAndPush` con `repository: $(acrLoginServer)/is3-backend` y `tags: $(Build.BuildId)`.
-3) Validación: verificar la imagen en el portal de ACR y la referencia en los pasos de deploy.
+| Recurso | Nombre | SKU | Por qué |
+|---|---|---|---|
+| Container Registry | `acris3nallar` | Basic | Registry privado para las imágenes. Es el SKU más barato y alcanza. |
+| App Service Plan (Linux) | 1 plan compartido | B1 | Los 4 Web Apps comparten el plan: se paga uno solo. F1 (gratis) tiene una cuota diaria de CPU que no alcanza para 4 apps con contenedores siempre activas. |
+| Web Apps (containers) | `is3-back-qa-nallar`, `is3-back-prod-nallar`, `is3-front-qa-nallar`, `is3-front-prod-nallar` | (del plan) | Front y back separados, y QA y PROD separados. |
+| PostgreSQL Flexible | 1 servidor, bases `app_qa` y `app_prod` | Burstable B1ms | Un solo servidor con **dos bases** separa los datos de QA y PROD a la mitad de costo que dos servidores. |
 
-### Integración con TP05
-- El stage Deploy usa la misma referencia `$(acrLoginServer)/is3-backend:$(Build.BuildId)` para QA y PROD, asegurando inmutabilidad.
-- Health checks en ambos entornos validan que la nueva versión está activa.
+**Restricción de costo:** todo corre con el crédito de Azure for Students (US$ 100), sin gastar plata real. Por eso:
+- se eligieron los SKUs más chicos;
+- hay un solo plan y un solo servidor de base de datos;
+- el agente de build es la PC del alumno y no un agente pago;
+- después del examen se borra todo con `teardown_azure.ps1`.
 
-### Evidencias TP08
-- Capturas del repositorio de imágenes en ACR con el tag construido.
-- Logs de pipeline con los pasos de `buildAndPush` exitosos.
+**Regiones:** la política de Azure for Students solo permite 5 regiones (`chilecentral`, `canadacentral`, `northcentralus`, `southafricanorth` y `newzealandnorth`). Los Web Apps y el ACR están en `chilecentral`. Postgres quedó en `canadacentral`: el script prueba regiones alternativas si la principal no tiene capacidad para Flexible Server.
+
+---
+
+## 3. Pipeline CI/CD (`azure-pipelines.yaml`)
+
+Es **un único pipeline YAML multi-stage**. Reemplaza a los pipelines separados de los TPs anteriores, que se borraron del repo y siguen en el historial de git.
+
+```mermaid
+flowchart LR
+  ci[CI<br/>lint, tests, cobertura, build] --> img[Build & Push<br/>imágenes a ACR]
+  img --> qa[Deploy QA<br/>back + front + health checks]
+  qa --> e2e[Tests E2E Cypress<br/>contra QA]
+  e2e -->|aprobación manual| prod[Deploy PROD<br/>mismo tag]
+```
+
+| Stage | Qué hace | Si falla |
+|---|---|---|
+| **CI** | Frontend: `npm ci`, lint, Jest con cobertura, `next build`. Backend: `go vet`, `go test` con cobertura, `gofmt`, build del binario. Publica los reportes JUnit y Cobertura en Azure DevOps. | El pipeline se corta: no se construyen imágenes ni se despliega nada. |
+| **Build & Push** | `docker build` y `push` de las dos imágenes a ACR con tag `$(Build.BuildId)`. Reintenta hasta 2 veces si se corta la subida. | No hay deploy. |
+| **Deploy QA** | Apunta los Web Apps de QA a la imagen nueva, configura los App Settings y hace health checks (`/health` del back, `/` del front). Después corre **Cypress contra QA**. | No se pide la aprobación de PROD. |
+| **Deploy PROD** | Espera la **aprobación manual** del Environment `PROD`. Después despliega **el mismo tag** que se probó en QA y hace health checks. | PROD sigue con la versión anterior. |
+
+**Disparadores:**
+- `trigger: main`: cada merge a `main` corre el pipeline completo.
+- `pr: main`: un PR hacia `main` corre **solo el stage CI** (tests y cobertura). El stage *Build & Push* tiene la condición `ne(variables['Build.Reason'], 'PullRequest')`, así que en un PR no se construyen imágenes ni se despliega nada. El código llega a QA y PROD recién después del merge.
+- Los cambios que son solo de documentación (`*.md`) no disparan el pipeline.
+
+**Build once, deploy many:** la imagen se construye una sola vez y QA y PROD usan exactamente el mismo tag (`acris3nallar.azurecr.io/is3-backend:<BuildId>`). Lo que se aprueba en QA es, byte a byte, lo que llega a PROD. Lo único que cambia entre entornos son las variables (ver sección 5).
+
+**Versionado:** el tag es el `BuildId` del pipeline, que es inmutable: nunca se pisa un tag existente. Así cada despliegue se puede rastrear hasta una corrida y un commit, y el rollback consiste en volver a un tag anterior (ver sección 8).
+
+### Agente self-hosted
+
+El pipeline corre en un agente propio (pool `IS3-local`, la PC del alumno, Windows). Hay dos motivos:
+1. Los agentes hospedados por Microsoft requieren pedir el beneficio gratuito, que tarda días, o pagar.
+2. Docker ya está instalado localmente.
+
+La contra es que el agente tiene que estar encendido (`C:\agents\is3\run.cmd`) mientras corre el pipeline.
+
+Como el workspace persiste entre corridas, el pipeline se optimizó para aprovecharlo:
+- **`node_modules` se conserva:** el checkout no usa `clean: true`. Se hace `git clean -ffdx -e node_modules` y `npm ci` solo corre si cambió `package-lock.json` (se guarda un hash). Antes eran unos 15 min de `npm ci` en CI y otros 15 en E2E; ahora el paso tarda segundos.
+- **Sin `go mod verify`:** medido en el agente, re-hasheaba toda la caché de módulos en unos 4,5 min. `go mod download` ya valida cada módulo contra `go.sum`.
+- **No se sube `.next/cache`** como artifact. Era la caché de webpack, inútil como entregable, y tardaba unos 12 min en subir.
+- **Los jobs de deploy no descargan artifacts** (`download: none`): despliegan imágenes del ACR.
+
+---
+
+## 4. Quality gates
+
+Son las condiciones que **cortan el pipeline automáticamente**:
+
+| Gate | Dónde | Regla |
+|---|---|---|
+| Tests unitarios del backend | CI | Si falla un `go test`, el job falla y no se construyen imágenes. |
+| Tests unitarios del frontend | CI | Si falla un test de Jest, el job falla. |
+| Cobertura del backend | CI | Total < **70 %**: falla (se calcula con `go tool cover`). Hoy está en **80,5 %**. |
+| Cobertura del frontend | CI | `coverageThreshold` de Jest: statements, lines y functions < **70 %**, branches < 55 %: falla. Hoy: statements 79,8 %, lines 79,3 %, functions 74,2 %, branches 55,4 %. |
+| Health checks | Deploy QA y PROD | Si `/health` (back) o `/` (front) no responden 200, falla. |
+| Tests E2E (Cypress) | Después del Deploy QA | Si falla un test, **no se habilita PROD**. |
+| Aprobación manual | Environment `PROD` | Nadie despliega a PROD sin aprobar en Azure DevOps. |
+
+> **Sobre branches al 55 %:** muchas ramas del frontend son manejo de errores de red o de UI, difíciles de cubrir con unit tests y que se cubren con Cypress (por ejemplo, `api-error.cy.ts`).
+
+**SonarCloud:** el pipeline tiene los pasos de análisis (TP7), pero están desactivados con la variable `sonarEnabled: 'false'`. Se incluyen en tiempo de compilación del YAML, así que el pipeline corre aunque la extensión no esté instalada. Para activarlo hay que crear el proyecto en SonarCloud y la service connection, y poner `sonarEnabled: 'true'`.
+
+---
+
+## 5. QA vs PROD
+
+| | QA | PROD |
+|---|---|---|
+| Frontend | https://is3-front-qa-nallar.azurewebsites.net | https://is3-front-prod-nallar.azurewebsites.net |
+| Backend | https://is3-back-qa-nallar.azurewebsites.net | https://is3-back-prod-nallar.azurewebsites.net |
+| Base de datos | `app_qa` | `app_prod` |
+| `ENV` (backend) | `qa` | `production` |
+| URL de la API para el front (`RUNTIME_PUBLIC_API_URL`) | backend QA | backend PROD |
+| Imagen | `:<BuildId>` | **el mismo** `:<BuildId>` |
+| Cuándo se despliega | Automático, después de CI | Después de Cypress OK **y** aprobación manual |
+| Tests que corren contra el entorno | Health checks + 16 casos E2E de Cypress | Health checks |
+| App Service Plan | Compartido (B1) | Compartido (B1) |
+
+**Una imagen para los dos entornos:** el frontend lee la URL de la API **en tiempo de ejecución**. `docker-entrypoint.sh` genera `public/runtime-config.js` a partir de `RUNTIME_PUBLIC_API_URL`, así que no hace falta reconstruir la imagen por entorno. Esto resolvió un problema de los TPs anteriores: Next.js "horneaba" la URL en el build y el front de QA terminaba apuntando al back de PROD.
+
+**Limitación conocida (por costo):** QA y PROD comparten el App Service Plan y el servidor de Postgres. Si QA consume mucha CPU, PROD lo puede notar. En un proyecto real cada entorno tendría su propio plan y su propio servidor.
+
+---
+
+## 6. Secretos y configuración
+
+| Dato | Dónde vive | Quién lo carga |
+|---|---|---|
+| `DATABASE_URL` (QA y PROD) | App Settings de cada Web App de backend | `provision_azure.ps1` |
+| `JWT_SECRET` | App Settings de cada Web App de backend | `provision_azure.ps1` (aleatorio) |
+| Contraseña de Postgres | Solo dentro de `DATABASE_URL`. El script la genera aleatoria o la pide con `Read-Host -AsSecureString` | `provision_azure.ps1` |
+| Credenciales del ACR para que los Web Apps bajen imágenes | App Settings `DOCKER_REGISTRY_SERVER_*` | `provision_azure.ps1` |
+| `ACR_PASSWORD` para el pipeline | Variable **secreta** del pipeline en Azure DevOps | A mano, una vez |
+| Acceso a Azure desde el pipeline | Service connection `azure-is3` (Azure Resource Manager) | A mano, una vez |
+| Acceso al ACR desde el pipeline | Service connection `acr-is3` (Docker Registry) | A mano, una vez |
+
+Reglas que se siguieron:
+- **Ningún secreto está en el repo.** `.env.example` solo trae valores de desarrollo local.
+- `DATABASE_URL` y `JWT_SECRET` **no pasan por el pipeline**: el pipeline solo setea variables no sensibles (`PORT`, `ENV`, URLs, `SEED_DEMO_DATA`).
+- El script de aprovisionamiento enmascara los secretos en su log (`PASSWORD=***`).
+
+---
+
+## 7. Estrategia de testing
+
+| Nivel | Herramienta | Cantidad | Dónde se ve el reporte |
+|---|---|---|---|
+| Unitarios backend | `go test` + testify + sqlite en memoria | 147 funciones de test en 41 archivos | Azure DevOps → pestañas *Tests* y *Code Coverage* de la corrida |
+| Unitarios frontend | Jest + Testing Library + MSW (mock de la API) | 62 tests en 28 suites | Azure DevOps → pestañas *Tests* y *Code Coverage* |
+| Integración / E2E | Cypress contra QA real (front + back + base) | 16 casos en 11 specs | Azure DevOps → pestaña *Tests* (JUnit de Cypress). Si fallan, screenshots como artifact. |
+
+### Unitarios del backend (por capa)
+- **Controllers:** auth, categories, comments, courses, inscriptions, rating, users y health. Cubren las respuestas HTTP correctas y los errores (400, 401, 404, 409).
+- **Middlewares:** autenticación de usuario y de admin, validación de registro, email disponible, inscripción y manejo de errores.
+- **Services y clients:** lógica de negocio y acceso a datos con GORM sobre sqlite en memoria.
+- **Utils:** bcrypt y JWT (firma y verificación).
+- **Seed:** carga los datos de demo en una base vacía, es idempotente y devuelve error si faltan tablas.
+
+### Unitarios del frontend
+- **Componentes:** LoginForm, RegisterForm, CourseCard, CourseDetail, CoursesList, CommentsList, NewCourseForm y navbar.
+- **Contextos y reducers:** AuthProvider y CoursesProvider (flujos felices y de error) y los reducers auth/courses/ui.
+- **Páginas:** home, courses, course-info, my-courses y login.
+- **Utils:** cliente de API, mappers y subida de imágenes.
+
+### Casos E2E (Cypress contra QA)
+
+| Spec | Caso |
+|---|---|
+| `auth-login.cy.ts` | Registra un usuario nuevo, hace logout y vuelve a entrar con login. |
+| `auth-logout.cy.ts` | Logout y bloqueo de acceso a My Courses. |
+| `auth-validation.cy.ts` | Errores de validación en login y en registro (2 casos). |
+| `auth-guard.cy.ts` | Sin sesión, `/my-courses` redirige a login. |
+| `courses-details.cy.ts` | El listado viene del backend y el detalle muestra el curso elegido. Sin sesión, el botón dice "Login to enroll". |
+| `courses-enroll.cy.ts` | **Creación de un registro:** usuario nuevo → se inscribe a un curso → la inscripción queda guardada y aparece en My Courses. |
+| `my-courses.cy.ts` | Prepara usuario e inscripción por la API y verifica que la UI lo muestre (contrato front ↔ back). |
+| `api-error.cy.ts` | **Manejo de errores:** si falla el login o la carga de cursos, la UI muestra un mensaje y no se rompe (2 casos). |
+| `home.cy.ts`, `home-and-navigation.cy.ts` | Carga del home y navegación por la navbar (5 casos). |
+| `responsive.cy.ts` | Navegación en viewport mobile. |
+
+**Robustez:** QA corre en un plan B1 que puede tardar en responder la primera vez. Para que un test no falle por eso:
+- antes de Cypress hay un paso de *warm-up* que precalienta las páginas;
+- los timeouts son amplios;
+- hay `retries: 2` solo en modo `cypress run`.
+
+Un test realmente roto falla en los 3 intentos, así que esto no oculta bugs.
+
+---
+
+## 8. Datos de demostración (seed)
+
+QA y PROD arrancaban con la base vacía: no había cursos para mostrar ni para probar. Y crear cursos requiere un usuario **administrador**, que la API no permite crear.
+
+**Decisión:** el backend tiene un paquete `src/seed`. Si la variable `SEED_DEMO_DATA=true` está definida y la base **no tiene cursos**, carga:
+- 3 categorías;
+- 6 cursos;
+- algunos ratings, para que la sección "Top Courses" muestre cursos.
+
+**Por qué así:**
+- **Es idempotente:** si ya hay cursos, no hace nada. Nunca pisa ni borra datos.
+- **No requiere abrir el firewall de Postgres** a la PC del alumno para insertar datos a mano.
+- **Es explícito:** se activa por variable en cada entorno, que hoy está en `true` para QA y PROD. Para una base productiva real, se apaga.
+- **El usuario "revisor"** que firma los ratings de demo tiene una contraseña inválida (no es un hash bcrypt): nadie puede iniciar sesión con él.
+- Tiene sus propios tests unitarios.
+
+---
+
+## 9. Rollback
+
+Como cada imagen tiene un tag inmutable que queda en el ACR, volver atrás es **desplegar un tag anterior**. No se reconstruye nada.
+
+**Opción A, desde Azure DevOps (recomendada):** abrir una corrida anterior que estuvo bien → stage *Deploy to PROD* → **Rerun stage**. Esa corrida despliega su propio `BuildId`, o sea, la versión anterior, y pasa otra vez por la aprobación y los health checks.
+
+**Opción B, con Azure CLI (si Azure DevOps no está disponible):**
+```powershell
+az webapp config container set -g rg-is3-nallar -n is3-back-prod-nallar --container-image-name acris3nallar.azurecr.io/is3-backend:<tagAnterior>
+az webapp restart -g rg-is3-nallar -n is3-back-prod-nallar
+```
+Repetir lo mismo con `is3-front-prod-nallar` / `is3-frontend:<tagAnterior>`. Los tags disponibles se ven con:
+```powershell
+az acr repository show-tags -n acris3nallar --repository is3-backend
+```
+
+**Base de datos:** GORM solo hace migraciones aditivas (`AutoMigrate` agrega columnas y tablas, no borra). Por eso una versión anterior del backend sigue funcionando con la base actual.
+
+---
+
+## 10. Cómo se demuestra en la defensa
+
+**1. Un cambio chico llega a PROD.** Ejemplo: cambiar un texto del home.
+   1. Rama → commit → push → PR a `main` → merge.
+   2. El pipeline arranca solo, pasa CI, despliega en QA y corre Cypress.
+   3. Se aprueba PROD y se ve el cambio en las dos URLs.
+
+**2. Un test unitario roto corta el pipeline.**
+   1. Cambiar el `expect` de un test (de Go o de Jest) para que falle.
+   2. Push → el stage **CI falla**.
+   3. *Build & Push*, *Deploy QA* y *Deploy PROD* quedan **"Skipped"**: no se construye ni se despliega nada.
+   4. El test fallido aparece en la pestaña *Tests*.
+
+**3. Rollback.** Rerun del stage *Deploy to PROD* de una corrida anterior (sección 9).
+
+Antes de la defensa hay que:
+- encender Docker Desktop;
+- iniciar el agente (`cd C:\agents\is3; .\run.cmd`) hasta que diga *Listening for Jobs*.
+
+---
+
+## 11. Problemas encontrados y cómo se resolvieron
+
+| Problema | Causa | Solución |
+|---|---|---|
+| El front de QA mostraba datos de PROD | Next.js fija `NEXT_PUBLIC_*` en el build | Configuración en runtime (`runtime-config.js` generado al arrancar el contenedor) |
+| Azure DevOps no podía leer el JUnit del backend ("carácter 0x00") | En PowerShell 5.1, `>` escribe UTF-16 | Redirigir con `cmd /c` para que escriba en UTF-8 |
+| Cobertura del backend con rutas rotas | `gocover-cobertura` deja rutas absolutas de Windows con espacios | Paso que normaliza el XML (`SelectNodes` + rutas relativas) |
+| Cypress fallaba por timeouts contra QA | Arranque en frío del plan B1 | Warm-up previo, timeouts más altos y `retries` solo en CI |
+| Tests E2E de cursos que pasaban sin cursos | La base de QA estaba vacía y los tests eran permisivos | Seed de datos de demo y tests que fallan si falta algo |
+| Un test de Jest falló por timing en CI | `waitFor` espera 1 s por defecto y el agente es más lento | `asyncUtilTimeout` en 5 s y `testTimeout` en 20 s |
+| Se cortaba el push de la imagen del front al ACR | Imagen de ~1,5 GB subida por conexión hogareña | `retryCountOnTaskFailure: 2` en los pasos de push |
+| El pipeline tardaba unos 90 min | Reinstalación de `node_modules` dos veces, `go mod verify` y subida de `.next/cache` | Optimizaciones de la sección 3 |
+
+---
+
+## 12. Recorrido por los TPs
+
+| TP | Qué aportó a este proyecto |
+|---|---|
+| TP1 – Git básico | Repo en GitHub, ramas y PRs |
+| TP2 – Introducción a Docker | Dockerfiles multi-stage, `docker-compose` con QA y PROD locales y volúmenes persistentes |
+| TP3 – Introducción a Azure DevOps | Organización y proyecto en Azure DevOps |
+| TP4 – Build Pipelines | Agente self-hosted y pipeline de CI (build, tests y artifacts) |
+| TP5 – Release Pipelines | QA → aprobación → PROD, Environments, health checks y rollback |
+| TP6 – Pruebas unitarias | Tests unitarios (Jest y `go test`) con reportes en el pipeline |
+| TP7 – Code coverage, análisis estático y pruebas de integración | Cobertura con quality gate ≥ 70 %, SonarCloud (preparado) y Cypress integrado al pipeline |
+| TP8 – Implementación de contenedores | Azure Container Registry, imágenes versionadas y deploy de contenedores a Web Apps con Azure CLI |
+| Integrador | Todo lo anterior unificado en un solo pipeline, sobre infraestructura propia y con datos de demo |
+
+---
+
+## 13. Uso de herramientas de IA
+
+Se usó **Claude Code** (asistente de IA de Anthropic) como apoyo para:
+- diagnosticar fallas del pipeline a partir de los logs del agente;
+- escribir y ajustar los scripts de aprovisionamiento;
+- endurecer los tests de Cypress y escribir el seed y sus tests;
+- optimizar los tiempos del pipeline;
+- redactar esta documentación.
+
+Cada cambio se revisó, se corrió en el pipeline real y se entiende lo suficiente para explicarlo y modificarlo en la defensa.

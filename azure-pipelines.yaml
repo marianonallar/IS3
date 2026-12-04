@@ -585,7 +585,9 @@ stages:
 - stage: BuildAndPushImages
   displayName: 'Build & Push to ACR'
   dependsOn: CI
-  condition: succeeded()
+  # En un PR sólo se valida (CI). Imágenes y deploys recién después del merge a main
+  # (o en una corrida manual). Como QA y PROD dependen de este stage, también se saltean.
+  condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
   jobs:
   - job: BuildPush
     displayName: 'Docker build/push (backend + frontend)'
