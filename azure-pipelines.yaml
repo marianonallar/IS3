@@ -315,6 +315,10 @@ stages:
         NEXT_PUBLIC_API_URL: 'http://localhost:8000'
         NEXT_TELEMETRY_DISABLED: '1'
 
+    # .next/cache es la caché de webpack (cientos de MB): no sirve como artifact y tardaba ~12 min en subir
+    - script: if exist "$(frontendPath)\.next\cache" rmdir /s /q "$(frontendPath)\.next\cache"
+      displayName: 'Remove .next/cache before publishing'
+
     - task: PublishBuildArtifacts@1
       displayName: 'Publish Frontend Build (.next)'
       inputs:
@@ -634,6 +638,9 @@ stages:
       runOnce:
         deploy:
           steps:
+            # Los deploys usan las imágenes del ACR: no hace falta bajar los artifacts del CI
+            - download: none
+
             - task: AzureCLI@2
               displayName: 'Deploy Backend QA (container via Azure CLI)'
               inputs:
@@ -703,6 +710,9 @@ stages:
       runOnce:
         deploy:
           steps:
+            # Los deploys usan las imágenes del ACR: no hace falta bajar los artifacts del CI
+            - download: none
+
             - task: AzureCLI@2
               displayName: 'Deploy Frontend QA (container via Azure CLI)'
               inputs:
@@ -847,6 +857,9 @@ stages:
       runOnce:
         deploy:
           steps:
+            # Los deploys usan las imágenes del ACR: no hace falta bajar los artifacts del CI
+            - download: none
+
             - task: AzureCLI@2
               displayName: 'Deploy Backend PROD (container via Azure CLI)'
               inputs:
@@ -897,6 +910,9 @@ stages:
       runOnce:
         deploy:
           steps:
+            # Los deploys usan las imágenes del ACR: no hace falta bajar los artifacts del CI
+            - download: none
+
             - task: AzureCLI@2
               displayName: 'Deploy Frontend PROD (container via Azure CLI)'
               inputs:
