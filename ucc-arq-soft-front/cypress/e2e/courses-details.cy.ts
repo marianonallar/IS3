@@ -1,35 +1,35 @@
-// E2E: listado de cursos y detalle
+// E2E (integración front + back + BD): el listado de cursos viene del backend de QA
+// y el detalle muestra el curso elegido. QA arranca con datos de demostración
+// (SEED_DEMO_DATA=true), así que si no aparece ningún curso, el test falla.
+
+import { escapeRegex } from "../support/utils";
 
 describe("Courses - listado y detalle", () => {
-  it("muestra al menos un curso y permite ir al detalle", () => {
-    cy.log("Visitando /courses");
-    cy.visit("/courses", { timeout: 120000, failOnStatusCode: false });
+  it("lista los cursos del backend y abre el detalle de uno", () => {
+    cy.visit("/courses", { timeout: 120000 });
 
-    // En QA puede no haber data-test en las cards; buscamos un curso de forma más genérica.
-    cy.get("body").then(($body) => {
-      // Al menos no debe estar completamente vacío ni roto.
-      cy.wrap($body).should("be.visible");
+    // Arrange: las cards se renderizan con datos reales de GET /courses
+    cy.get("#courses [data-test='course-card']", { timeout: 60000 }).should(
+      "have.length.at.least",
+      1
+    );
 
-      // Si hay algún elemento que parezca una card de curso, lo usamos.
-      if ($body.find("[data-test='course-card']").length > 0) {
-        cy.log("Encontradas course-card con data-test");
-        cy.get("[data-test='course-card']").first().click({ force: true });
+    cy.get("#courses [data-test='course-card-title']")
+      .first()
+      .invoke("text")
+      .then((rawTitle) => {
+        const title = new RegExp(escapeRegex(rawTitle.trim()), "i");
+
+        // Act: abrir el modal y navegar al detalle
+        cy.get("#courses [data-test='course-card']").first().click();
+        cy.contains("button", /see more/i).click();
+
+        // Assert: el detalle corresponde al curso elegido y sin sesión no se puede inscribir
         cy.url().should("include", "/course-info");
-      } else if ($body.find("a,button").length > 0) {
-        cy.log("No se encontraron data-test='course-card' en QA, usando primer link/botón disponible");
-        cy.get("a,button").first().click({ force: true });
-
-        // Si la navegación lleva a /course-info, lo validamos; si no, sólo registramos.
-        cy.url().then((url) => {
-          if (url.includes("/course-info")) {
-            cy.url().should("include", "/course-info");
-          } else {
-            cy.log("El primer link/botón no lleva a /course-info en QA", { url });
-          }
-        });
-      } else {
-        cy.log("No se encontraron elementos clickeables para navegar a un curso en QA");
-      }
-    });
+        cy.contains("h1", title).should("be.visible");
+        cy.get("[data-test='course-enroll-button']")
+          .should("be.visible")
+          .and("contain.text", "Login to enroll");
+      });
   });
 });

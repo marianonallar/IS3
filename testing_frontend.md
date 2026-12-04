@@ -86,11 +86,11 @@ Archivos de configuración (en `ucc-arq-soft-front`):
   - Ambiente: `jsdom` (simula un navegador en Node)
   - Transforms: `ts-jest` y `babel-jest` para TypeScript/ESM
   - `moduleNameMapper` para mocks (CSS, imágenes, Next, Swiper) y alias `@/` → `src/`
-  - Coverage con umbrales (thresholds) globales exigentes:
-    - statements: 80%
-    - lines: 80%
-    - functions: 75%
-    - branches: 60%
+  - Coverage con umbrales (thresholds) globales (quality gate TP07, ver jest.config.ts):
+    - statements: 70%
+    - lines: 70%
+    - functions: 70%
+    - branches: 55%
   - Coverage “whitelist” (solo se miden estos directorios): `src/app`, `src/components`, `src/context`, `src/utils`, `src/providers` y subcarpetas `hooks/`
   - Exclusiones importantes: tests, d.ts, mocks y cualquier carpeta llamada `types`.
 

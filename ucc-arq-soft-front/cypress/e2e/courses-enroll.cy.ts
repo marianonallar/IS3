@@ -1,35 +1,57 @@
-// E2E: inscribirse a un curso desde el listado y verificar feedback
+// E2E (integración front + back + BD): flujo completo de creación de un registro.
+// Un usuario nuevo se registra desde la UI, se inscribe a un curso y la inscripción
+// queda guardada en la base: después de recargar, el curso aparece en My Courses.
+
+import { escapeRegex } from "../support/utils";
 
 describe("Courses - enroll", () => {
-  it("abre un curso, hace 'See more' y muestra la página de detalle", () => {
-    cy.log("Abriendo modal de curso desde /courses");
-    cy.visit("/courses", { timeout: 120000, failOnStatusCode: false });
+  it("un usuario registrado se inscribe a un curso y lo ve en My Courses", () => {
+    const stamp = Date.now();
+    const user = {
+      username: `Enroll-${stamp}`,
+      email: `enroll+${stamp}@example.com`,
+      password: `Pass-${stamp}`,
+    };
 
-    cy.get("body").then(($body) => {
-      if ($body.find("[data-test='course-card']").length > 0) {
-        cy.log("Encontradas course-card con data-test");
-        cy.get("[data-test='course-card']").first().click();
-      } else if ($body.find("a,button").length > 0) {
-        cy.log("No se encontraron data-test='course-card' en QA, usando primer link/botón disponible");
-        cy.get("a,button").first().click({ force: true });
-      } else {
-        cy.log("No se encontraron elementos clickeables para abrir un curso en QA");
-      }
-    });
+    // Arrange: registro desde la UI (el registro inicia sesión y redirige al home)
+    cy.visit("/auth/register", { timeout: 120000 });
+    cy.get("[data-test='register-username-input']").type(user.username);
+    cy.get("[data-test='register-email-input']").type(user.email);
+    cy.get("[data-test='register-password-input']").type(user.password);
+    cy.get("[data-test='register-submit-button']").click();
+    cy.location("pathname", { timeout: 60000 }).should("eq", "/");
+    cy.getCookie("token").should("exist");
 
-    cy.log("Navegando a /course-info con 'See more' (si está disponible)");
-    cy.get("body").then(($body) => {
-      if ($body.text().match(/see more/i)) {
-        cy.contains(/see more/i).click();
+    // Act: elegir el primer curso del listado e inscribirse desde el detalle
+    cy.visit("/courses", { timeout: 120000 });
+    cy.get("#courses [data-test='course-card']", { timeout: 60000 }).should(
+      "have.length.at.least",
+      1
+    );
+    cy.get("#courses [data-test='course-card-title']")
+      .first()
+      .invoke("text")
+      .then((rawTitle) => {
+        const title = new RegExp(escapeRegex(rawTitle.trim()), "i");
+
+        cy.get("#courses [data-test='course-card']").first().click();
+        cy.contains("button", /see more/i).click();
         cy.url().should("include", "/course-info");
-      } else {
-        cy.log("No se encontró texto 'See more' en QA; asumimos navegación directa al detalle o flujo diferente");
-      }
-    });
-  });
 
-  // Nota: la lógica de 'enrolarse' está en la página de course-info a través de CoursesContext.
-  // Si el flujo real incluye un botón 'Enroll' en /course-info, este test debería extenderse para:
-  // - Hacer click en 'Enroll'
-  // - Verificar un toast o cambio en My Courses. Por ahora dejamos el esqueleto preparado.
+        cy.contains("[data-test='course-enroll-button']", /^\s*Enroll\s*$/, {
+          timeout: 60000,
+        }).click();
+
+        // Assert 1: la UI confirma la inscripción
+        cy.get("[data-test='course-enroll-button']", { timeout: 60000 }).should(
+          "contain.text",
+          "Enrolled"
+        );
+
+        // Assert 2: la inscripción persiste en el backend (recarga completa de la página)
+        cy.visit("/my-courses", { timeout: 120000 });
+        cy.contains("h1", /my courses/i).should("be.visible");
+        cy.contains(title, { timeout: 60000 }).should("exist");
+      });
+  });
 });

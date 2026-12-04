@@ -30,6 +30,7 @@ services:
     environment:
       - ENV=development
       - PORT=8000
+      - SEED_DEMO_DATA=true   # carga cursos de demo si la base está vacía
       - DATABASE_URL=postgres://app:password@db:5432/app?sslmode=disable
       - PGHOST=db
       - PGPORT=5432
