@@ -5,7 +5,7 @@ import CoursesPage from '@/app/courses/page';
 describe('CoursesPage', () => {
   it('renders page sections and headings', async () => {
     render(<CoursesPage />);
-  expect(screen.getByRole('heading', { name: /Top Courses/i })).toBeInTheDocument();
+  expect(screen.getByRole('heading', { name: /Top Cursos/i })).toBeInTheDocument();
   // There are multiple headings containing "Courses", ensure at least one matches
   expect(screen.getAllByRole('heading', { name: /Courses/i }).length).toBeGreaterThan(0);
 
