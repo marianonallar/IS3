@@ -40,6 +40,7 @@ Guardar las capturas en esta carpeta con el nombre indicado. Cada una respalda u
 | `12-resource-group.png` | Portal de Azure → `rg-is3-nallar` con todos los recursos |
 | `13-acr-tags.png` | ACR `acris3nallar` → Repositories → `is3-backend` / `is3-frontend` con varios tags (BuildId) |
 | `14-appsettings-qa-prod.png` | App Settings del backend de QA y de PROD (`ENV`, `DATABASE_URL` oculta, etc.) |
+| `16-mismo-tag-qa-prod.png` | `az webapp config show ... --query linuxFxVersion` de QA y de PROD mostrando el mismo tag (*build once, deploy many*) |
 
 ## 6. Rollback
 

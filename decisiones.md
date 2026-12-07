@@ -251,10 +251,11 @@ az acr repository show-tags -n acris3nallar --repository is3-backend
    3. Se aprueba PROD y se ve el cambio en las dos URLs.
 
 **2. Un test unitario roto corta el pipeline.**
-   1. Cambiar el `expect` de un test (de Go o de Jest) para que falle.
-   2. Push → el stage **CI falla**.
-   3. *Build & Push*, *Deploy QA* y *Deploy PROD* quedan **"Skipped"**: no se construye ni se despliega nada.
+   1. En una rama, cambiar el `expect` de un test para que falle. Ejemplo: en `src/__tests__/pages/app/courses.page.test.tsx`, buscar `/Top Cursos/i` en lugar de `/Top Courses/i`.
+   2. Push → PR a `main` → el pipeline de validación del PR corre el stage CI y **falla**.
+   3. No se construye ni se despliega nada. Si el test roto llegara a `main`, *Build & Push*, *Deploy QA* y *Deploy PROD* quedarían **"Skipped"**.
    4. El test fallido aparece en la pestaña *Tests*.
+   5. Se cierra el PR sin mergear.
 
 **3. Rollback.** Rerun del stage *Deploy to PROD* de una corrida anterior (sección 9).
 
