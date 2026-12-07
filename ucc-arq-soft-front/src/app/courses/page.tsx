@@ -49,7 +49,7 @@ export default function CoursesPage() {
             Courses
           </h1>
           <p className="text-lg text-center  text-gray-50">
-            Choose from a variety of courses
+            Elegí entre nuestros cursos
           </p>
         </div>
         <section id="courses">
