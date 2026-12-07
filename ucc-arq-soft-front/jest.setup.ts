@@ -1,5 +1,12 @@
 import '@testing-library/jest-dom';
 import 'whatwg-fetch';
+import { configure } from '@testing-library/react';
+
+// waitFor/findBy esperan 1s por defecto. En el agente del pipeline (Jest con cobertura,
+// varios workers y antivirus) el primer fetch mockeado con MSW puede tardar más y el
+// test falla sin que haya un bug ("flaky"). Con 5s se absorbe la lentitud; un test
+// realmente roto sigue fallando igual, sólo que 4s después.
+configure({ asyncUtilTimeout: 5000 });
 
 // Polyfill TextEncoder/TextDecoder BEFORE importing msw/node
 // @ts-ignore

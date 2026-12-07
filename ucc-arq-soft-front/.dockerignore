@@ -1,0 +1,11 @@
+# La imagen instala sus propias dependencias (npm ci dentro del Dockerfile).
+# El node_modules del agente (Windows) no debe entrar al contexto de build:
+# es enorme y trae binarios nativos de Windows que no sirven en Linux.
+node_modules
+.next
+coverage
+test-results
+cypress/results
+cypress/screenshots
+cypress/videos
+npm-debug.log*

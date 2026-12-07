@@ -1,71 +1,48 @@
-// E2E: tras inscribirse en un curso, aparece en My Courses
+// E2E (integración front + back + BD): My Courses muestra lo que el backend tiene guardado.
+// El estado se prepara directamente contra la API de QA (registro + inscripción) y
+// después se verifica que la UI lo refleje. Así se prueba el contrato front <-> back
+// independientemente del flujo de pantallas que cubre courses-enroll.cy.ts.
 
-describe("My Courses - enrollment persistence", () => {
-  it("muestra un curso en My Courses después de inscribirse", () => {
-    // Asumimos que el usuario ya está autenticado para este test
-    cy.log("Abriendo un curso desde /courses para inscribirse");
-    cy.visit("/courses", { timeout: 120000, failOnStatusCode: false });
+const apiUrl = (): string => Cypress.env("API_URL") || "http://localhost:8000";
 
-    cy.get("body").then(($body) => {
-      // Necesitamos identificar un curso, con o sin data-test.
-      let getTitle: Cypress.Chainable<string>;
+describe("My Courses - inscripciones guardadas en el backend", () => {
+  it("muestra en My Courses el curso en el que el usuario está inscripto", () => {
+    const stamp = Date.now();
 
-      if ($body.find("[data-test='course-card']").length > 0) {
-        cy.log("Usando data-test='course-card' para seleccionar curso");
-        cy.get("[data-test='course-card']")
-          .first()
-          .as("selectedCourse");
-        getTitle = cy
-          .get("@selectedCourse")
-          .find("[data-test='course-card-title']")
-          .invoke("text");
-      } else {
-        cy.log("No se encontró data-test='course-card' en QA; seleccionando curso por texto genérico");
-        // Fallback: tomamos el primer título que parezca un curso
-        getTitle = cy.contains(/course|curso/i).first().invoke("text");
-      }
+    // Arrange: usuario nuevo y su token (POST /users/register)
+    cy.request("POST", `${apiUrl()}/users/register`, {
+      Username: `Api-${stamp}`,
+      Email: `api+${stamp}@example.com`,
+      Password: `Pass-${stamp}`,
+    }).then((registerRes) => {
+      expect(registerRes.status).to.eq(201);
+      const token: string = registerRes.body.token;
+      expect(token, "token JWT").to.be.a("string").and.not.be.empty;
 
-  getTitle.then((courseTitle) => {
-        cy.log("Curso seleccionado", { courseTitle });
+      // Arrange: un curso existente (GET /courses)
+      cy.request(`${apiUrl()}/courses`).then((coursesRes) => {
+        expect(coursesRes.body, "cursos en QA").to.be.an("array").and.not.be.empty;
+        const course = coursesRes.body[coursesRes.body.length - 1];
 
-        // Abrir modal y navegar a course-info
-        if ($body.find("[data-test='course-card']").length > 0) {
-          cy.get("[data-test='course-card']").first().click();
-        } else {
-          cy.contains(courseTitle.trim()).click({ force: true });
-        }
+        // Act: inscripción (POST /enroll) y apertura de My Courses con la sesión del usuario
+        cy.request({
+          method: "POST",
+          url: `${apiUrl()}/enroll`,
+          headers: { Authorization: `Bearer ${token}` },
+          body: { course_id: course.id },
+        })
+          .its("status")
+          .should("eq", 201);
 
-        cy.get("body").then(($body2) => {
-          if ($body2.text().match(/see more/i)) {
-            cy.contains(/see more/i).click();
-            cy.url().should("include", "/course-info");
-          } else {
-            cy.log("No se encontró 'See more' en QA; asumimos que el detalle se muestra en la misma página o por modal");
-          }
+        // El frontend guarda la sesión en la cookie "token" (ver AuthProvider)
+        cy.setCookie("token", token, {
+          domain: new URL(Cypress.config("baseUrl") as string).hostname,
         });
+        cy.visit("/my-courses", { timeout: 120000 });
 
-        cy.log("Haciendo click en Enroll (si está disponible)");
-        cy.get("body").then(($body3) => {
-          if ($body3.find('[data-test="course-enroll-button"]').length > 0) {
-            cy.get('[data-test="course-enroll-button"]').click();
-            cy.get('[data-test="course-enroll-button"]').contains(/enrolled|inscripto|enrolled/i);
-          } else if ($body3.text().match(/enroll|inscribirme/i)) {
-            cy.contains(/enroll|inscribirme/i).click();
-          } else {
-            cy.log("No se encontró botón de Enroll en QA");
-          }
-        });
-
-        cy.log("Navegando a My Courses para verificar el curso");
-        cy.visit("/my-courses", { timeout: 120000, failOnStatusCode: false });
-
-        cy.get("body").then(($body4) => {
-          cy.wrap($body4).contains(/my courses|mis cursos/i).should("be.visible");
-          // Si el título aparece, lo consideramos evidencia de persistencia.
-          if ($body4.text().includes(courseTitle.trim())) {
-            cy.wrap($body4).contains(courseTitle.trim()).should("be.visible");
-          }
-        });
+        // Assert: la UI muestra el curso guardado en la base
+        cy.contains("h1", /my courses/i).should("be.visible");
+        cy.contains(course.course_name, { timeout: 60000 }).should("exist");
       });
     });
   });

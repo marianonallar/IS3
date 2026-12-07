@@ -8,6 +8,7 @@ import (
 	"github.com/Guidotss/ucc-soft-arch-golang.git/src/config"
 	middlewares "github.com/Guidotss/ucc-soft-arch-golang.git/src/middleware"
 	"github.com/Guidotss/ucc-soft-arch-golang.git/src/routes"
+	"github.com/Guidotss/ucc-soft-arch-golang.git/src/seed"
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 )
@@ -17,6 +18,19 @@ func main() {
 	// Cargar variables de entorno
 	envs := config.LoadEnvs(".env")
 	db := config.NewConnection((envs.Get("DATABASE_URL")))
+
+	// Datos de demostración (QA/PROD en Azure): sólo si la base no tiene cursos
+	if envs.Get("SEED_DEMO_DATA") == "true" {
+		inserted, err := seed.Run(db)
+		switch {
+		case err != nil:
+			fmt.Println("Seed de datos de demostración falló:", err)
+		case inserted:
+			fmt.Println("Seed: datos de demostración insertados")
+		default:
+			fmt.Println("Seed: la base ya tiene cursos, no se insertó nada")
+		}
+	}
 
 	// Llamar a la función que define las rutas de la aplicación
 	corsConfig := cors.DefaultConfig()

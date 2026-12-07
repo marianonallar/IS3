@@ -1,6 +1,7 @@
 # Azure DevOps Pipeline CI – IS3
 # Frontend: Next.js 14.2.3  | Backend: Go 1.22.6
-# Pool: Self-hosted (TP4_IS3) — SIN Cache@2
+# Pool: Self-hosted (IS3-local, agente Windows en la PC del alumno) — SIN Cache@2
+# Org Azure DevOps: dev.azure.com/marianonallar/IS3 | Repo: github.com/marianonallar/IS3
 
 trigger:
   branches:
@@ -21,7 +22,7 @@ pr:
       - '*.md'
 
 variables:
-  agentPool: 'TP4_IS3'
+  agentPool: 'IS3-local'
   nodeVersion: '20.18.0'      # actualizado para compatibilidad con dependencias de Jest/msw
   goVersion: '1.22.6'         # cumple con go 1.22 de tu go.mod
   frontendPath: 'ucc-arq-soft-front'
@@ -31,32 +32,39 @@ variables:
   patchVersion: $[counter(variables['Build.SourceBranchName'], 0)]
   buildVersion: '$(majorVersion).$(minorVersion).$(patchVersion)'
 
-  # === TP05/TP08: ACR + Deploy backend (Go) a Web Apps Linux (Containers) ===
-  # Conexiones y ACR
-  azureSubscription: 'azure-tp05-connection'          # Service connection Azure RM (ya creada)
-  dockerRegistryServiceConnection: 'acr-connection'   # Service connection a tu ACR
-  acrLoginServer: 'acrpalacionallar.azurecr.io'       # Login server real de tu ACR
+  # === TP05/TP08: ACR + Deploy a Web Apps Linux (Containers) ===
+  # Los nombres coinciden con scripts/provision_azure.ps1 (región chilecentral,
+  # una de las permitidas por la política de Azure for Students).
+  resourceGroup: 'rg-is3-nallar'
+  azureSubscription: 'azure-is3'                      # Service connection Azure Resource Manager
+  dockerRegistryServiceConnection: 'acr-is3'          # Service connection Docker Registry → ACR
+  acrLoginServer: 'acris3nallar.azurecr.io'
 
-  # Imagen backend y tag inmutable (build once → deploy many)
+  # Imágenes y tag inmutable (build once → deploy many)
   backendImageName: 'is3-backend'
+  frontendImageName: 'is3-frontend'
   imageTag: '$(Build.BuildId)'
 
   # Web Apps Linux (containers)
-  backendAppQA:   'backend-tp05-qa-palacio-nallar'
-  backendAppProd: 'backend-tp05-prod-palacio-nallar'
-  backendUrlQA:   'https://backend-tp05-qa-palacio-nallar.azurewebsites.net'
-  backendUrlProd: 'https://backend-tp05-prod-palacio-nallar.azurewebsites.net'
+  backendAppQA:    'is3-back-qa-nallar'
+  backendAppProd:  'is3-back-prod-nallar'
+  frontendAppQA:   'is3-front-qa-nallar'
+  frontendAppProd: 'is3-front-prod-nallar'
+  backendUrlQA:    'https://is3-back-qa-nallar.azurewebsites.net'
+  backendUrlProd:  'https://is3-back-prod-nallar.azurewebsites.net'
+  frontendUrlQA:   'https://is3-front-qa-nallar.azurewebsites.net'
+  frontendUrlProd: 'https://is3-front-prod-nallar.azurewebsites.net'
 
-  # FRONTEND: imagen y Web Apps
-  frontendImageName: 'is3-frontend'
-  frontendAppQA: 'front-tp05-qa-palacio-nallar'
-  frontendAppProd: 'front-tp05-prod-palacio-nallar'
-  frontendUrlQA: ''
-  frontendUrlProd: ''
+  # Credenciales ACR (usuario admin = nombre del ACR; password desde variable secreta)
+  acrUser: 'acris3nallar'
+  acrPassword: '$(ACR_PASSWORD)'    # ACR_PASSWORD = secreto en el pipeline de Azure DevOps
+  # DATABASE_URL y JWT_SECRET no pasan por el pipeline: son App Settings de cada Web App.
 
-  # Credenciales ACR (usuario fijo + password desde variable secreta)
-  acrUser: 'acrPalacioNallar'
-  acrPassword: '$(ACR_PASSWORD)'    # ACR_PASSWORD = secreto en Azure DevOps
+  # SonarCloud: poner sonarEnabled=true cuando exista el proyecto y la service connection
+  sonarEnabled: 'false'
+  sonarServiceConnection: 'sonarcloud'
+  sonarOrganization: 'marianonallar'
+  sonarProjectKey: 'marianonallar_IS3'
 
 stages:
 - stage: CI
@@ -70,25 +78,35 @@ stages:
     displayName: 'Build Frontend (Next.js)'
     pool: { name: $(agentPool) }
     steps:
+    # Agente self-hosted: el workspace persiste entre corridas. En vez de clean: true
+    # (que borra node_modules y obliga a reinstalar ~15 min) se limpia todo MENOS node_modules.
     - checkout: self
-      clean: true
+      clean: false
       displayName: 'Checkout Source Code'
       fetchDepth: 0
 
+    - script: git reset --hard HEAD && git clean -ffdx -e node_modules
+      displayName: 'Clean workspace (conserva node_modules)'
+
     # ==============================
     # SonarCloud - Prepare (CLI)
+    # Condición en tiempo de compilación (${{ }}): si sonarEnabled != 'true' los pasos
+    # no se incluyen, así el pipeline corre aunque la extensión SonarCloud no esté instalada.
     # ==============================
-    - task: SonarCloudPrepare@1
-      displayName: 'Prepare analysis on SonarCloud'
-      inputs:
-        SonarCloud: 'Ingenieria de Software'
-        organization: 'c4735560839385068'
-        scannerMode: 'CLI'
-        configMode: 'manual'
-        cliProjectKey: 'c4735560839385068_Ingenieria-de-Software-3'
-        cliProjectName: 'Ingenieria de Software 3'
-        extraProperties: |
-          sonar.projectBaseDir=$(System.DefaultWorkingDirectory)
+    - ${{ if eq(variables.sonarEnabled, 'true') }}:
+      - task: SonarCloudPrepare@3
+        displayName: 'Prepare analysis on SonarCloud'
+        inputs:
+          SonarCloud: '$(sonarServiceConnection)'
+          organization: '$(sonarOrganization)'
+          scannerMode: 'cli'
+          configMode: 'manual'
+          cliProjectKey: '$(sonarProjectKey)'
+          cliProjectName: 'IS3'
+          extraProperties: |
+            sonar.projectBaseDir=$(System.DefaultWorkingDirectory)
+            sonar.javascript.lcov.reportPaths=$(frontendPath)/coverage/lcov.info
+            sonar.exclusions=**/node_modules/**,**/*.test.ts,**/*.test.tsx,**/__tests__/**,**/cypress/**
 
     - task: NodeTool@0
       displayName: 'Use Node.js $(nodeVersion)'
@@ -96,11 +114,28 @@ stages:
         versionSpec: '$(nodeVersion)'
         checkLatest: false
 
-    - script: |
-        cd $(frontendPath)
-        echo Installing frontend dependencies...
-        if exist package-lock.json ( npm ci --prefer-offline --no-audit --no-fund ) else ( npm i --no-audit --no-fund )
+    # npm ci sólo si cambió package-lock.json (o la versión de Node); si no, se reutiliza
+    # el node_modules de la corrida anterior. La "huella" se guarda en node_modules/.is3-lock-hash.
+    - task: PowerShell@2
       displayName: 'Install Frontend Dependencies'
+      inputs:
+        targetType: 'inline'
+        script: |
+          $ErrorActionPreference = 'Stop'
+          cd "$(System.DefaultWorkingDirectory)/$(frontendPath)"
+          $hash  = (Get-FileHash package-lock.json -Algorithm SHA256).Hash + "-node$(nodeVersion)"
+          $stamp = 'node_modules/.is3-lock-hash'
+          if ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $hash)) {
+            Write-Host "package-lock.json sin cambios: se reutiliza node_modules (se omite npm ci)"
+          } else {
+            Write-Host "package-lock.json cambió o no hay node_modules: npm ci"
+            if (Test-Path $stamp) { Remove-Item $stamp }
+            npm ci --prefer-offline --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw "npm ci falló (exit $LASTEXITCODE)" }
+            Set-Content -Path $stamp -Value $hash -Encoding ascii
+          }
+      env:
+        CYPRESS_INSTALL_BINARY: '0'   # el binario de Cypress (~500 MB) sólo se necesita en el job E2E_QA
 
     - script: |
         cd $(frontendPath)
@@ -121,7 +156,7 @@ stages:
           cd $frontendRoot
 
           # Asegurar reporter JUnit disponible sin modificar package.json
-          npm i --no-save jest-junit
+          if (-not (Test-Path node_modules/jest-junit)) { npm i --no-save jest-junit }
 
           # Configurar salida JUnit y generar Cobertura + LCov
           $testResultsDir = Join-Path $frontendRoot "test-results"
@@ -244,14 +279,15 @@ stages:
     # ==============================
     # SonarCloud - Run analysis
     # ==============================
-    - task: SonarCloudAnalyze@1
-      displayName: 'Run SonarCloud Code Analysis'
+    - ${{ if eq(variables.sonarEnabled, 'true') }}:
+      - task: SonarCloudAnalyze@3
+        displayName: 'Run SonarCloud Code Analysis'
 
-    # Opcional: Quality Gate (PR decoration / status en build)
-    - task: SonarCloudPublish@1
-      displayName: 'Publish SonarCloud Quality Gate Result'
-      inputs:
-        pollingTimeoutSec: '300'
+      # Quality Gate (status en build)
+      - task: SonarCloudPublish@3
+        displayName: 'Publish SonarCloud Quality Gate Result'
+        inputs:
+          pollingTimeoutSec: '300'
 
     - task: PublishCodeCoverageResults@2
       displayName: 'Publish Frontend Coverage (Cobertura)'
@@ -279,6 +315,10 @@ stages:
         NEXT_PUBLIC_API_URL: 'http://localhost:8000'
         NEXT_TELEMETRY_DISABLED: '1'
 
+    # .next/cache es la caché de webpack (cientos de MB): no sirve como artifact y tardaba ~12 min en subir
+    - script: if exist "$(frontendPath)\.next\cache" rmdir /s /q "$(frontendPath)\.next\cache"
+      displayName: 'Remove .next/cache before publishing'
+
     - task: PublishBuildArtifacts@1
       displayName: 'Publish Frontend Build (.next)'
       inputs:
@@ -302,8 +342,11 @@ stages:
     dependsOn: BuildFrontend
     steps:
     - checkout: self
-      clean: true
+      clean: false
       displayName: 'Checkout Source Code'
+
+    - script: git reset --hard HEAD && git clean -ffdx -e node_modules
+      displayName: 'Clean workspace (conserva node_modules)'
 
     - task: GoTool@0
       displayName: 'Use Go $(goVersion)'
@@ -315,7 +358,8 @@ stages:
         go version
         echo Descargar dependencias...
         go mod download
-        go mod verify
+        REM Sin "go mod verify": re-hashea toda la caché de módulos (~4,5 min en el agente).
+        REM go mod download ya valida cada módulo descargado contra go.sum.
       displayName: 'Download Backend Dependencies'
 
     - script: |
@@ -360,15 +404,24 @@ stages:
             Write-Warning "[Backend Tests] Coverage script not found at $scriptPath. Skipping coverage generation."
           }
 
+          # 2b) Quality gate de cobertura (TP07): falla el build si la cobertura total < 70%
+          $minCoverage = 70
+          $totalLine = (go tool cover -func coverage.out | Select-String '^total:').Line
+          $coverage = [double](($totalLine -split '\s+')[-1].TrimEnd('%'))
+          Write-Host "[Backend Tests] Cobertura total: $coverage% (mínimo $minCoverage%)"
+          if ($coverage -lt $minCoverage) {
+            throw "[Backend Tests] Cobertura $coverage% menor al mínimo de $minCoverage%"
+          }
+
           # 3) (Opcional) Generar JUnit + Cobertura si las herramientas están disponibles
           try {
             Write-Host "[Backend Tests] Installing go-junit-report and gocover-cobertura (optional)..."
-            go install github.com/jstemmer/go-junit-report/v2@latest
-            go install github.com/boumenot/gocover-cobertura@latest
-
             $gopath   = (go env GOPATH)
             $junitExe = Join-Path $gopath 'bin\go-junit-report.exe'
             $cobExe   = Join-Path $gopath 'bin\gocover-cobertura.exe'
+            # Sólo se instalan si faltan (en el agente self-hosted quedan de corridas anteriores)
+            if (-not (Test-Path $junitExe)) { go install github.com/jstemmer/go-junit-report/v2@latest }
+            if (-not (Test-Path $cobExe))   { go install github.com/boumenot/gocover-cobertura@latest }
 
             if (-not (Test-Path "$(backendPath)\test-results")) {
               New-Item -ItemType Directory -Path "$(backendPath)\test-results" | Out-Null
@@ -376,22 +429,20 @@ stages:
 
             # JUnit: re-ejecutar tests sólo para generar reporte JUnit, sin romper pipeline si falla esta parte
             Write-Host "[Backend Tests] Generating JUnit report with go-junit-report..."
-            go test ./... -v > test-output.txt
-            $goTest2 = $LASTEXITCODE
-            Write-Host "[Backend Tests] go test (for JUnit) exit code: $goTest2"
-
+            # Se usa cmd para las redirecciones: en Windows PowerShell 5.1 '>' escribe UTF-16
+            # y Azure DevOps no puede leer el XML (error "carácter 0x00").
             if (Test-Path $junitExe) {
-              type test-output.txt | & $junitExe -set-exit-code > junit-report.xml
+              cmd /c "go test ./... -v 2>&1 | `"$junitExe`" -set-exit-code > junit-report.xml"
               $junitExit = $LASTEXITCODE
-              Write-Host "[Backend Tests] go-junit-report exit code: $junitExit"
+              Write-Host "[Backend Tests] go test + go-junit-report exit code: $junitExit"
             } else {
               Write-Warning "[Backend Tests] go-junit-report.exe not found at $junitExe. Skipping JUnit generation."
             }
 
             # Cobertura XML desde coverage.out generado por el script de cobertura
-            if (Test-Path 'coverage.out' -and (Test-Path $cobExe)) {
+            if ((Test-Path 'coverage.out') -and (Test-Path $cobExe)) {
               Write-Host "[Backend Tests] Generating Cobertura XML from coverage.out..."
-              & $cobExe -i coverage.out -o coverage.cobertura.xml
+              cmd /c "`"$cobExe`" < coverage.out > coverage.cobertura.xml"
               $cobExit = $LASTEXITCODE
               Write-Host "[Backend Tests] gocover-cobertura exit code: $cobExit"
             } else {
@@ -425,30 +476,22 @@ stages:
             } catch { Write-Host "Cobertura XML not well-formed, using raw replace fallback"; $xml = $null }
 
             if ($xml -ne $null -and $xml.coverage) {
-              if ($xml.coverage.sources -and $xml.coverage.sources.source) {
-                foreach ($src in @($xml.coverage.sources.source)) { $src.'#text' = "." }
-              }
+              # SelectNodes devuelve siempre nodos XML. Con la notación de puntos, un <source>
+              # que sólo tiene texto llega como string y asignarle '#text' rompe el paso.
+              foreach ($src in $xml.SelectNodes('/coverage/sources/source')) { $src.InnerText = "." }
               $prefixes = @(
                 "$(Build.SourcesDirectory)\",
                 "$(Build.SourcesDirectory)/",
                 "$(System.DefaultWorkingDirectory)\",
                 "$(System.DefaultWorkingDirectory)/"
               )
-              $classes = @()
-              if ($xml.coverage.packages) {
-                foreach ($pkg in @($xml.coverage.packages.package)) {
-                  if ($pkg.classes -and $pkg.classes.class) { $classes += @($pkg.classes.class) }
-                }
+              foreach ($cls in $xml.SelectNodes('//class[@filename]')) {
+                $fn = $cls.GetAttribute('filename')
+                foreach ($p in $prefixes) { $fn = $fn -replace [Regex]::Escape($p), '' }
+                $fn = ($fn -replace '\\','/').TrimStart('/')
+                $cls.SetAttribute('filename', $fn)
               }
-              foreach ($cls in $classes) {
-                if (-not $cls.filename) { continue }
-                $fn = [string]$cls.filename
-                foreach ($p in $prefixes) { if ($fn -like "*${p}*") { $fn = $fn -replace [Regex]::Escape($p), '' } }
-                $fn = $fn -replace '\\','/'
-                if ($fn.StartsWith('/')) { $fn = $fn.TrimStart('/') }
-                $cls.filename = $fn
-              }
-              $xml.Save($file)
+              $xml.Save((Resolve-Path $file).Path)
             } else {
               $content = Get-Content -Raw -Path $file
               foreach ($root in @("$(Build.SourcesDirectory)", "$(System.DefaultWorkingDirectory)")) {
@@ -542,14 +585,19 @@ stages:
 - stage: BuildAndPushImages
   displayName: 'Build & Push to ACR'
   dependsOn: CI
-  condition: succeeded()
+  # En un PR sólo se valida (CI). Imágenes y deploys recién después del merge a main
+  # (o en una corrida manual). Como QA y PROD dependen de este stage, también se saltean.
+  condition: and(succeeded(), ne(variables['Build.Reason'], 'PullRequest'))
   jobs:
   - job: BuildPush
     displayName: 'Docker build/push (backend + frontend)'
     pool: { name: $(agentPool) }
     steps:
       - checkout: self
-        clean: true
+        clean: false
+
+      - script: git reset --hard HEAD && git clean -ffdx -e node_modules
+        displayName: 'Clean workspace (conserva node_modules)'
 
       - task: Docker@2
         displayName: 'Login to ACR'
@@ -559,6 +607,7 @@ stages:
 
       - task: Docker@2
         displayName: 'Build & Push Backend'
+        retryCountOnTaskFailure: 2   # el push sale por la conexión de la casa: un corte no debe tirar el pipeline
         inputs:
           command: 'buildAndPush'
           repository: '$(backendImageName)'          # <- repo limpio en ACR: is3-backend
@@ -569,6 +618,7 @@ stages:
 
       - task: Docker@2
         displayName: 'Build & Push Frontend'
+        retryCountOnTaskFailure: 2   # imagen de ~1,5 GB: reintenta si se corta la subida al ACR
         inputs:
           command: 'buildAndPush'
           repository: '$(frontendImageName)'         # <- repo limpio en ACR: is3-frontend
@@ -590,6 +640,9 @@ stages:
       runOnce:
         deploy:
           steps:
+            # Los deploys usan las imágenes del ACR: no hace falta bajar los artifacts del CI
+            - download: none
+
             - task: AzureCLI@2
               displayName: 'Deploy Backend QA (container via Azure CLI)'
               inputs:
@@ -599,7 +652,7 @@ stages:
                 inlineScript: |
                   az webapp config container set `
                     --name $(backendAppQA) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --container-image-name $(acrLoginServer)/$(backendImageName):$(imageTag) `
                     --container-registry-url https://$(acrLoginServer) `
                     --container-registry-user $(acrUser) `
@@ -607,12 +660,14 @@ stages:
 
                   az webapp config appsettings set `
                     --name $(backendAppQA) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --settings `
                       "PORT=8000" `
                       "WEBSITES_PORT=8000" `
                       "ENV=qa" `
-                      "DATABASE_URL=$(DATABASE_URL_QA)"
+                      "SEED_DEMO_DATA=true"
+                  # DATABASE_URL y JWT_SECRET viven como App Settings de la Web App
+                  # (cargados por scripts/provision_azure.ps1); el pipeline no los pisa.
 
             - task: PowerShell@2
               displayName: 'Health Check QA (/health)'
@@ -657,6 +712,9 @@ stages:
       runOnce:
         deploy:
           steps:
+            # Los deploys usan las imágenes del ACR: no hace falta bajar los artifacts del CI
+            - download: none
+
             - task: AzureCLI@2
               displayName: 'Deploy Frontend QA (container via Azure CLI)'
               inputs:
@@ -666,7 +724,7 @@ stages:
                 inlineScript: |
                   az webapp config container set `
                     --name $(frontendAppQA) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --container-image-name $(acrLoginServer)/$(frontendImageName):$(imageTag) `
                     --container-registry-url https://$(acrLoginServer) `
                     --container-registry-user $(acrUser) `
@@ -674,11 +732,119 @@ stages:
 
                   az webapp config appsettings set `
                     --name $(frontendAppQA) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --settings `
                       "PORT=3000" `
                       "WEBSITES_PORT=3000" `
-                      "NEXT_PUBLIC_API_URL=https://$(backendAppQA).azurewebsites.net"
+                      "RUNTIME_PUBLIC_API_URL=$(backendUrlQA)" `
+                      "NEXT_PUBLIC_API_URL=$(backendUrlQA)" `
+                      "INTERNAL_API=$(backendUrlQA)"
+
+            - task: PowerShell@2
+              displayName: 'Health Check Frontend QA (/)'
+              inputs:
+                targetType: 'inline'
+                script: |
+                  $url = "$(frontendUrlQA)/"
+                  for ($i = 1; $i -le 8; $i++) {
+                    Start-Sleep -Seconds 15
+                    try {
+                      $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 60
+                      if ($resp.StatusCode -eq 200) { Write-Host "Frontend QA OK"; exit 0 }
+                    } catch { Write-Host ("Intento {0}: {1}" -f $i, $_.Exception.Message) }
+                  }
+                  throw "Frontend QA no respondió 200 en $url"
+
+  # ======================================================
+  # Pruebas de integración E2E (Cypress) contra QA
+  # Si fallan, el stage Deploy_QA falla y no se pide aprobación para PROD.
+  # ======================================================
+  - job: E2E_QA
+    displayName: 'Integration Tests (Cypress) on QA'
+    pool: { name: $(agentPool) }
+    dependsOn: DeployFrontendQA
+    steps:
+    - checkout: self
+      clean: false
+
+    - script: git reset --hard HEAD && git clean -ffdx -e node_modules
+      displayName: 'Clean workspace (conserva node_modules)'
+
+    - task: NodeTool@0
+      displayName: 'Use Node.js $(nodeVersion)'
+      inputs:
+        versionSpec: '$(nodeVersion)'
+
+    # Mismo criterio que en CI: npm ci sólo si cambió package-lock.json.
+    # El binario de Cypress vive en la caché del usuario (%LOCALAPPDATA%\Cypress);
+    # "cypress install" no hace nada si ya está la versión correcta.
+    - task: PowerShell@2
+      displayName: 'Install Frontend Dependencies (incl. Cypress)'
+      inputs:
+        targetType: 'inline'
+        script: |
+          $ErrorActionPreference = 'Stop'
+          cd "$(System.DefaultWorkingDirectory)/$(frontendPath)"
+          $hash  = (Get-FileHash package-lock.json -Algorithm SHA256).Hash + "-node$(nodeVersion)"
+          $stamp = 'node_modules/.is3-lock-hash'
+          if ((Test-Path $stamp) -and ((Get-Content $stamp -Raw).Trim() -eq $hash)) {
+            Write-Host "package-lock.json sin cambios: se reutiliza node_modules (se omite npm ci)"
+          } else {
+            Write-Host "package-lock.json cambió o no hay node_modules: npm ci"
+            if (Test-Path $stamp) { Remove-Item $stamp }
+            npm ci --prefer-offline --no-audit --no-fund
+            if ($LASTEXITCODE -ne 0) { throw "npm ci falló (exit $LASTEXITCODE)" }
+            Set-Content -Path $stamp -Value $hash -Encoding ascii
+          }
+          npx cypress install
+          if ($LASTEXITCODE -ne 0) { throw "cypress install falló (exit $LASTEXITCODE)" }
+
+    - task: PowerShell@2
+      displayName: 'Warm-up QA (precalentar páginas antes de Cypress)'
+      inputs:
+        targetType: 'inline'
+        script: |
+          # Cada ruta se pide hasta que responda 200 en menos de 5s (o se agotan los intentos).
+          foreach ($path in @('/', '/auth/login', '/auth/register', '/courses', '/my-courses')) {
+            $url = "$(frontendUrlQA)$path"
+            for ($i = 1; $i -le 10; $i++) {
+              $sw = [Diagnostics.Stopwatch]::StartNew()
+              try {
+                $r = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 120
+                $s = [Math]::Round($sw.Elapsed.TotalSeconds, 1)
+                Write-Host "$url -> $($r.StatusCode) en ${s}s"
+                if ($r.StatusCode -eq 200 -and $s -lt 5) { break }
+              } catch { Write-Host "$url intento ${i}: $($_.Exception.Message)" }
+              Start-Sleep -Seconds 5
+            }
+          }
+          Invoke-WebRequest -Uri "$(backendUrlQA)/health" -UseBasicParsing -TimeoutSec 60 | Out-Null
+
+    - script: |
+        cd $(frontendPath)
+        npx cypress run --browser electron --config baseUrl=$(frontendUrlQA)
+      displayName: 'Run Cypress E2E against QA'
+      env:
+        CYPRESS_API_URL: '$(backendUrlQA)'
+
+    - task: PublishTestResults@2
+      displayName: 'Publish Cypress Results (JUnit)'
+      condition: succeededOrFailed()
+      inputs:
+        testResultsFormat: 'JUnit'
+        testResultsFiles: '$(frontendPath)/cypress/results/*.xml'
+        mergeTestResults: true
+        testRunTitle: 'E2E Cypress (QA)'
+        failTaskOnFailedTests: true
+
+    - task: PublishBuildArtifacts@1
+      displayName: 'Publish Cypress screenshots/videos'
+      condition: failed()
+      continueOnError: true
+      inputs:
+        PathtoPublish: '$(frontendPath)/cypress/screenshots'
+        ArtifactName: 'cypress-screenshots'
+        publishLocation: 'Container'
 
 - stage: Deploy_PROD
   displayName: 'Deploy to PROD (Approval)'
@@ -693,6 +859,9 @@ stages:
       runOnce:
         deploy:
           steps:
+            # Los deploys usan las imágenes del ACR: no hace falta bajar los artifacts del CI
+            - download: none
+
             - task: AzureCLI@2
               displayName: 'Deploy Backend PROD (container via Azure CLI)'
               inputs:
@@ -702,7 +871,7 @@ stages:
                 inlineScript: |
                   az webapp config container set `
                     --name $(backendAppProd) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --container-image-name $(acrLoginServer)/$(backendImageName):$(imageTag) `
                     --container-registry-url https://$(acrLoginServer) `
                     --container-registry-user $(acrUser) `
@@ -710,22 +879,28 @@ stages:
 
                   az webapp config appsettings set `
                     --name $(backendAppProd) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --settings `
                       "PORT=8000" `
                       "WEBSITES_PORT=8000" `
                       "ENV=production" `
-                      "DATABASE_URL=$(DATABASE_URL_PROD)"
+                      "SEED_DEMO_DATA=true"
+                  # DATABASE_URL y JWT_SECRET: App Settings de la Web App PROD (ver provision_azure.ps1).
 
             - task: PowerShell@2
               displayName: 'Health Check PROD (/health)'
               inputs:
                 targetType: 'inline'
                 script: |
-                  $ErrorActionPreference = 'Stop'
-                  Write-Host "Esperando 20s a que arranque..."; Start-Sleep -Seconds 20
-                  $resp = Invoke-WebRequest -Uri "$(backendUrlProd)/health" -UseBasicParsing
-                  if ($resp.StatusCode -ne 200) { throw "Health check FAILED: $($resp.StatusCode)" }
+                  $url = "$(backendUrlProd)/health"
+                  for ($i = 1; $i -le 6; $i++) {
+                    Start-Sleep -Seconds 15
+                    try {
+                      $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 60
+                      if ($resp.StatusCode -eq 200) { Write-Host "Backend PROD OK"; exit 0 }
+                    } catch { Write-Host ("Intento {0}: {1}" -f $i, $_.Exception.Message) }
+                  }
+                  throw "Health check PROD FAILED después de 6 intentos contra $url"
 
   - deployment: DeployFrontendProd
     displayName: 'Deploy Frontend (PROD)'
@@ -737,6 +912,9 @@ stages:
       runOnce:
         deploy:
           steps:
+            # Los deploys usan las imágenes del ACR: no hace falta bajar los artifacts del CI
+            - download: none
+
             - task: AzureCLI@2
               displayName: 'Deploy Frontend PROD (container via Azure CLI)'
               inputs:
@@ -746,7 +924,7 @@ stages:
                 inlineScript: |
                   az webapp config container set `
                     --name $(frontendAppProd) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --container-image-name $(acrLoginServer)/$(frontendImageName):$(imageTag) `
                     --container-registry-url https://$(acrLoginServer) `
                     --container-registry-user $(acrUser) `
@@ -754,8 +932,25 @@ stages:
 
                   az webapp config appsettings set `
                     --name $(frontendAppProd) `
-                    --resource-group rg-tp05-ingsoft3-2025 `
+                    --resource-group $(resourceGroup) `
                     --settings `
                       "PORT=3000" `
                       "WEBSITES_PORT=3000" `
-                      "NEXT_PUBLIC_API_URL=https://$(backendAppProd).azurewebsites.net"
+                      "RUNTIME_PUBLIC_API_URL=$(backendUrlProd)" `
+                      "NEXT_PUBLIC_API_URL=$(backendUrlProd)" `
+                      "INTERNAL_API=$(backendUrlProd)"
+
+            - task: PowerShell@2
+              displayName: 'Health Check Frontend PROD (/)'
+              inputs:
+                targetType: 'inline'
+                script: |
+                  $url = "$(frontendUrlProd)/"
+                  for ($i = 1; $i -le 8; $i++) {
+                    Start-Sleep -Seconds 15
+                    try {
+                      $resp = Invoke-WebRequest -Uri $url -UseBasicParsing -TimeoutSec 60
+                      if ($resp.StatusCode -eq 200) { Write-Host "Frontend PROD OK"; exit 0 }
+                    } catch { Write-Host ("Intento {0}: {1}" -f $i, $_.Exception.Message) }
+                  }
+                  throw "Frontend PROD no respondió 200 en $url"
