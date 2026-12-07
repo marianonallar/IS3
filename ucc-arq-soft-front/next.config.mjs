@@ -7,6 +7,9 @@ const nextConfig = {
       "i.imgflip.com",
       "res.cloudinary.com",
       "ih1.redbubble.net",
+      // Imágenes de los cursos de demo (seed del backend). picsum redirige a fastly.picsum.photos.
+      "picsum.photos",
+      "fastly.picsum.photos",
     ],
   },
   // Disable static export / prerendering of app routes to avoid
