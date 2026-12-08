@@ -826,6 +826,10 @@ stages:
       displayName: 'Run Cypress E2E against QA'
       env:
         CYPRESS_API_URL: '$(backendUrlQA)'
+        # Si el binario de Cypress no figura como verificado, "cypress run" corre un smoke test
+        # antes de los specs. En el agente local puede tardar más que los 30s por defecto y
+        # el paso fallaba sin correr ningún test: se le da más margen.
+        CYPRESS_VERIFY_TIMEOUT: '180000'
 
     - task: PublishTestResults@2
       displayName: 'Publish Cypress Results (JUnit)'
