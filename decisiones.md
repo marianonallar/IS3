@@ -71,7 +71,7 @@ flowchart LR
 
 | Stage | Qué hace | Si falla |
 |---|---|---|
-| **CI** | Frontend: `npm ci`, lint, Jest con cobertura, `next build`. Backend: `go vet`, `go test` con cobertura, `gofmt`, build del binario. Publica los reportes JUnit y Cobertura en Azure DevOps. | El pipeline se corta: no se construyen imágenes ni se despliega nada. |
+| **CI** | Valida, no empaqueta. Frontend: `npm ci`, lint, Jest con cobertura. Backend: `go vet`, `go test` con cobertura, `gofmt`. Publica los reportes JUnit y Cobertura en Azure DevOps. | El pipeline se corta: no se construyen imágenes ni se despliega nada. |
 | **Build & Push** | `docker build` y `push` de las dos imágenes a ACR con tag `$(Build.BuildId)`. Reintenta hasta 2 veces si se corta la subida. | No hay deploy. |
 | **Deploy QA** | Apunta los Web Apps de QA a la imagen nueva, configura los App Settings y hace health checks (`/health` del back, `/` del front). Después corre **Cypress contra QA**. | No se pide la aprobación de PROD. |
 | **Deploy PROD** | Espera la **aprobación manual** del Environment `PROD`. Después despliega **el mismo tag** que se probó en QA y hace health checks. | PROD sigue con la versión anterior. |
@@ -96,7 +96,7 @@ La contra es que el agente tiene que estar encendido (`C:\agents\is3\run.cmd`) m
 Como el workspace persiste entre corridas, el pipeline se optimizó para aprovecharlo:
 - **`node_modules` se conserva:** el checkout no usa `clean: true`. Se hace `git clean -ffdx -e node_modules` y `npm ci` solo corre si cambió `package-lock.json` (se guarda un hash). Antes eran unos 15 min de `npm ci` en CI y otros 15 en E2E; ahora el paso tarda segundos.
 - **Sin `go mod verify`:** medido en el agente, re-hasheaba toda la caché de módulos en unos 4,5 min. `go mod download` ya valida cada módulo contra `go.sum`.
-- **No se sube `.next/cache`** como artifact. Era la caché de webpack, inútil como entregable, y tardaba unos 12 min en subir.
+- **Un solo artefacto: la imagen Docker.** CI no compila ni publica el build de Next.js ni un binario del backend: nadie los usaba, porque cada Dockerfile compila la app una sola vez dentro de la imagen. Los únicos archivos que publica CI son reportes (tests y cobertura).
 - **Los jobs de deploy no descargan artifacts** (`download: none`): despliegan imágenes del ACR.
 
 ---
@@ -203,6 +203,8 @@ Reglas que se siguieron:
 
 Un test realmente roto falla en los 3 intentos, así que esto no oculta bugs.
 
+Además, cada spec corre en su propio `cypress run`, con un navegador nuevo. Con los 11 specs en una sola corrida, el navegador de Cypress (Electron) se cerraba solo a mitad de camino en el agente y se abortaban los specs restantes. Si el navegador se cae o se cuelga (tope de 10 min) **sin escribir resultados**, ese spec se reintenta hasta 3 veces; un spec con tests fallidos no se reintenta y el paso falla.
+
 ---
 
 ## 8. Datos de demostración (seed)
@@ -277,6 +279,9 @@ Antes de la defensa hay que:
 | Un test de Jest falló por timing en CI | `waitFor` espera 1 s por defecto y el agente es más lento | `asyncUtilTimeout` en 5 s y `testTimeout` en 20 s |
 | Se cortaba el push de la imagen del front al ACR | Imagen de ~1,5 GB subida por conexión hogareña | `retryCountOnTaskFailure: 2` en los pasos de push |
 | El pipeline tardaba unos 90 min | Reinstalación de `node_modules` dos veces, `go mod verify` y subida de `.next/cache` | Optimizaciones de la sección 3 |
+| Las fotos de los cursos no cargaban (400) | `picsum.photos` no estaba en `images.domains`, y la imagen del front no incluía `next.config.mjs` | Dominio agregado y salida `standalone` de Next.js (la imagen pasó de ~1,5 GB a 255 MB) |
+| Cypress abortaba a mitad de corrida ("electron tab ... closed unexpectedly") | El navegador de Cypress se cerraba solo en el agente con todos los specs en una corrida | Un `cypress run` por spec, reintento si el navegador se cae, `--disable-gpu` y gestión de memoria de Cypress |
+| CI publicaba artefactos que no se desplegaban (`.next`, `app.exe`) | Restos de los TPs anteriores, antes de usar Docker | Se sacaron: el único artefacto es la imagen Docker |
 
 ---
 

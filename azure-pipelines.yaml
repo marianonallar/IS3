@@ -307,31 +307,9 @@ stages:
         ArtifactName: 'frontend-coverage'
         publishLocation: 'Container'
 
-    - script: |
-        cd $(frontendPath)
-        npm run build
-      displayName: 'Build Frontend Application'
-      env:
-        NEXT_PUBLIC_API_URL: 'http://localhost:8000'
-        NEXT_TELEMETRY_DISABLED: '1'
-
-    # .next/cache es la caché de webpack (cientos de MB): no sirve como artifact y tardaba ~12 min en subir
-    - script: if exist "$(frontendPath)\.next\cache" rmdir /s /q "$(frontendPath)\.next\cache"
-      displayName: 'Remove .next/cache before publishing'
-
-    - task: PublishBuildArtifacts@1
-      displayName: 'Publish Frontend Build (.next)'
-      inputs:
-        PathtoPublish: '$(frontendPath)/.next'
-        ArtifactName: 'frontend-dist'
-        publishLocation: 'Container'
-
-    - task: PublishBuildArtifacts@1
-      displayName: 'Publish Frontend package.json'
-      inputs:
-        PathtoPublish: '$(frontendPath)/package.json'
-        ArtifactName: 'frontend-config'
-        publishLocation: 'Container'
+    # CI sólo valida (lint, tests, cobertura): no arma ni publica el build de Next.js.
+    # El único artefacto que se despliega es la imagen Docker del stage BuildAndPushImages,
+    # que compila la app una sola vez (npm run build dentro del Dockerfile).
 
   # =================
   # BACKEND (Go 1.22)
@@ -530,28 +508,8 @@ stages:
       displayName: 'Check Go Formatting'
       continueOnError: true
 
-    # Build nativo en Windows → genera bin\app.exe
-    - script: |
-        cd $(backendPath)
-        if not exist bin mkdir bin
-        echo Compilando backend...
-        go build -ldflags="-w -s" -o .\bin\app.exe .\main.go
-        dir .\bin
-      displayName: 'Build Backend Binary (Windows)'
-
-    - task: PublishBuildArtifacts@1
-      displayName: 'Publish Backend Binary'
-      inputs:
-        PathtoPublish: '$(backendPath)/bin'
-        ArtifactName: 'backend-bin'
-        publishLocation: 'Container'
-
-    - task: PublishBuildArtifacts@1
-      displayName: 'Publish Backend go.mod'
-      inputs:
-        PathtoPublish: '$(backendPath)/go.mod'
-        ArtifactName: 'backend-config'
-        publishLocation: 'Container'
+    # CI sólo valida (vet, tests, cobertura, formato): no compila ni publica un binario.
+    # El backend se compila una sola vez, dentro de su imagen Docker (stage BuildAndPushImages).
 
   # ============================
   # Resumen (opcional)
@@ -568,13 +526,9 @@ stages:
         echo    CI BUILD COMPLETED SUCCESSFULLY
         echo ======================================
         echo Build Version: $(buildVersion)
-        echo Frontend: Next.js build completed
-        echo Backend: Go binary compiled
-        echo Artifacts:
-        echo  - frontend-dist (.next)
-        echo  - frontend-config (package.json)
-        echo  - backend-bin (app.exe)
-        echo  - backend-config (go.mod)
+        echo Frontend: lint + tests unitarios (Jest) + cobertura OK
+        echo Backend: go vet + tests unitarios (go test) + cobertura OK
+        echo Artefacto a desplegar: imagen Docker (stage Build ^& Push), tag $(imageTag)
       displayName: 'Display Build Summary'
 
 # ======================================================
