@@ -24,4 +24,10 @@ export default defineConfig({
     },
   },
   experimentalStudio: true,
+  // Con los 11 specs en una sola corrida, la pestaña del navegador acumulaba memoria y se
+  // cerraba sola al empezar el spec 8 ("electron tab ... closed unexpectedly").
+  // Se libera memoria entre tests y no se guarda el historial de comandos
+  // (sólo sirve en la ventana interactiva, no en el pipeline).
+  experimentalMemoryManagement: true,
+  numTestsKeptInMemory: 0,
 });
