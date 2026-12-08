@@ -820,12 +820,56 @@ stages:
           }
           Invoke-WebRequest -Uri "$(backendUrlQA)/health" -UseBasicParsing -TimeoutSec 60 | Out-Null
 
-    - script: |
-        cd $(frontendPath)
-        npx cypress run --browser electron --config baseUrl=$(frontendUrlQA)
+    # Cada spec corre en su propio "cypress run", con un navegador nuevo. Con todos los specs en una
+    # sola corrida, el navegador de Cypress se cerraba solo a mitad de camino ("electron tab ...
+    # closed unexpectedly") en la máquina del agente y se abortaban los specs restantes.
+    # Si el navegador se cae antes de que el spec escriba su resultado, ese spec se reintenta
+    # (hasta 3 intentos). Un test que falla de verdad sí escribe su resultado: no se reintenta
+    # acá (ya tiene los reintentos de Cypress) y el paso falla al final.
+    # Electron viene embebido en Cypress: no depende de la versión de Chrome instalada en el agente
+    # (Chrome se actualiza solo y una versión más nueva que la soportada rompe la corrida).
+    - task: PowerShell@2
       displayName: 'Run Cypress E2E against QA'
+      inputs:
+        targetType: 'inline'
+        script: |
+          cd "$(System.DefaultWorkingDirectory)/$(frontendPath)"
+          $resultsDir = 'cypress/results'
+          $fallidos = @()
+          foreach ($spec in Get-ChildItem cypress/e2e -Filter *.cy.ts | Sort-Object Name) {
+            for ($intento = 1; $intento -le 3; $intento++) {
+              $antes = @(Get-ChildItem $resultsDir -Filter *.xml -ErrorAction SilentlyContinue).Count
+              Write-Host "=== $($spec.Name) (intento $intento) ==="
+              # Tope de 10 minutos por spec: si el navegador se cuelga, se corta y se reintenta.
+              $p = Start-Process cmd.exe -ArgumentList "/c npx cypress run --browser electron --spec cypress/e2e/$($spec.Name) --config baseUrl=$(frontendUrlQA)" -NoNewWindow -PassThru
+              $null = $p.Handle
+              if ($p.WaitForExit(600000)) { $codigo = $p.ExitCode }
+              else {
+                Write-Host "##vso[task.logissue type=warning]$($spec.Name): superó los 10 minutos, se corta"
+                taskkill /PID $p.Id /T /F | Out-Null
+                $codigo = 1
+              }
+              $despues = @(Get-ChildItem $resultsDir -Filter *.xml -ErrorAction SilentlyContinue).Count
+              if ($codigo -eq 0) { break }
+              if ($despues -gt $antes) { break }   # el spec corrió y tuvo tests fallidos: no se reintenta
+              Write-Host "##vso[task.logissue type=warning]$($spec.Name): el navegador se cerró sin resultados (intento $intento)"
+            }
+            if ($codigo -ne 0) { $fallidos += $spec.Name }
+          }
+          if ($fallidos.Count -gt 0) {
+            Write-Host "##vso[task.logissue type=error]Specs con fallas: $($fallidos -join ', ')"
+            exit 1
+          }
+          exit 0
       env:
         CYPRESS_API_URL: '$(backendUrlQA)'
+        # Si el binario de Cypress no figura como verificado, "cypress run" corre un smoke test
+        # antes de los specs. En el agente local puede tardar más que los 30s por defecto y
+        # el paso fallaba sin correr ningún test: se le da más margen.
+        CYPRESS_VERIFY_TIMEOUT: '180000'
+        # Electron sin aceleración por GPU: en Windows es una causa conocida de que la
+        # pestaña del navegador se cierre o se cuelgue sola.
+        ELECTRON_EXTRA_LAUNCH_ARGS: '--disable-gpu'
 
     - task: PublishTestResults@2
       displayName: 'Publish Cypress Results (JUnit)'
